@@ -71,6 +71,15 @@ def validate_environment(settings: Settings) -> tuple[list[str], list[str]]:
     if not sec_ok:
         errors.append(f"SEC_USER_AGENT is not configured with a real contact: {sec_reason}")
 
+    if settings.telegram_bot_token and len(settings.telegram_bot_token) < 20:
+        warnings.append("TELEGRAM_BOT_TOKEN looks too short; verify it was copied from BotFather completely")
+    if settings.telegram_bot_token and settings.telegram_mode == "webhook" and not settings.telegram_webhook_secret:
+        warnings.append(
+            "TELEGRAM_WEBHOOK_SECRET is empty while TELEGRAM_MODE=webhook; "
+            "webhook requests will be rejected until a secret is configured"
+        )
+    if settings.telegram_mode not in {"webhook", "polling"}:
+        errors.append("TELEGRAM_MODE must be 'webhook' or 'polling'")
     if settings.api_key and len(settings.api_key) < 24:
         warnings.append("API_KEY is short; use a random key of at least 24 characters")
     if settings.trust_proxy_headers:

@@ -157,6 +157,13 @@ class NotificationService:
                 self.db.flush()
         except IntegrityError:
             return None
+        # Telegram mirror: failed enqueues must never break in-app delivery.
+        try:
+            from app.services.telegram_dispatch import enqueue_for_notification
+
+            enqueue_for_notification(self.db, self.settings, notification)
+        except Exception:
+            logger.warning("Telegram enqueue failed for notification %s", notification.id)
         if channel == "push" and status == "pending":
             self.dispatch_push(notification, user_id=user_id)
         return notification

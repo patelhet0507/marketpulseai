@@ -89,7 +89,7 @@ def test_health_state_calculation():
 def test_component_and_aggregated_health_endpoints(client, db):
     db.execute(text("DROP TABLE IF EXISTS alembic_version"))
     db.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)"))
-    db.execute(text("INSERT INTO alembic_version (version_num) VALUES ('d5a91c3f82e6')"))
+    db.execute(text("INSERT INTO alembic_version (version_num) VALUES ('e7b3c9a45d18')"))
     db.commit()
     for endpoint in ("/api/health/database", "/api/health/migrations", "/api/health/scheduler", "/api/health/providers",
                      "/api/health/workers", "/api/health/market-data", "/api/health/status"):
@@ -112,7 +112,7 @@ def test_component_and_aggregated_health_endpoints(client, db):
     assert revision is None  # connectivity checks are separate from schema checks
     migration, revision = check_migrations(db, get_settings())
     assert migration.state == "HEALTHY"
-    assert revision == "d5a91c3f82e6"
+    assert revision == "e7b3c9a45d18"
 
 
 # -- Job reliability ----------------------------------------------------------

@@ -151,9 +151,13 @@ Global Market Coverage revisions (additive only, no data rewritten):
 - `d5a91c3f82e6` adds `event_clusters`, `event_entity_mentions` and nullable
   `news_events.cluster_id`/`cluster_relation` for story clustering (existing
   events stay unclustered; see `EVENT_INTELLIGENCE.md`).
+- `e7b3c9a45d18` adds the Telegram bot tables (`telegram_links`,
+  `telegram_link_codes`, `telegram_preferences`, `telegram_deliveries`).
+  Downgrade drops only those four tables.
 
-After upgrading, `/api/health/ready` reports revision `d5a91c3f82e6`. Downgrade
-with `alembic downgrade b73e19a4c620` to drop only the event-intelligence
+After upgrading, `/api/health/ready` reports revision `e7b3c9a45d18`. Downgrade
+with `alembic downgrade d5a91c3f82e6` to drop only the Telegram tables, or
+`alembic downgrade b73e19a4c620` to drop the event-intelligence
 tables/columns, or `alembic downgrade 8a1f2c4d6e90` to drop `price_provider_runs`, or
 `alembic downgrade c4d7e91a2b63` to also drop the two calendar columns. As
 always, test downgrades on a restored backup first.

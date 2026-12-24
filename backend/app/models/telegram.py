@@ -1,0 +1,98 @@
+"""Telegram bot account links, linking codes, preferences and deliveries.
+
+Security shape:
+- Only a short-lived, single-use code (stored as a SHA-256 hash) can bind a
+  Telegram chat to a MarketPulse account. Knowing a username proves nothing.
+- Chat ids live only in this table, are never returned by the API (the
+  frontend shows linked/username status), and every query is scoped by user.
+- Preferences and delivery history are per-user rows; dispatchers must join
+  through the link so one user can never receive another user's alerts.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base, JSONType, TimestampMixin, UUIDPrimaryKeyMixin
+
+
+class TelegramLink(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "telegram_links"
+    __table_args__ = (
+        Index("ix_telegram_links_user_id", "user_id", unique=True),
+        Index("ix_telegram_links_chat_id", "chat_id", unique=True),
+    )
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    chat_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    telegram_user_id: Mapped[str | None] = mapped_column(String(64))
+    telegram_username: Mapped[str | None] = mapped_column(String(128))
+    status: Mapped[str] = mapped_column(String(16), default="linked", nullable=False)  # linked|unlinked
+    linked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TelegramLinkCode(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Single-use, expiring ownership proof; only the hash is ever stored."""
+
+    __tablename__ = "telegram_link_codes"
+    __table_args__ = (Index("ix_telegram_link_codes_hash", "code_hash", unique=True),)
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
+class TelegramPreference(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "telegram_preferences"
+    __table_args__ = (Index("ix_telegram_preferences_user_id", "user_id", unique=True),)
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    paused: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # {"market": true, "news": true, "research": true, "health": true, "briefings": true}
+    categories: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)
+    min_price_move_pct: Mapped[float] = mapped_column(Float, default=5.0, nullable=False)
+    # CRITICAL|HIGH|NORMAL|LOW (MEDIUM accepted as a NORMAL alias on input)
+    minimum_priority: Mapped[str] = mapped_column(String(16), default="NORMAL", nullable=False)
+    quiet_hours_start: Mapped[str | None] = mapped_column(String(5))
+    quiet_hours_end: Mapped[str | None] = mapped_column(String(5))
+    timezone: Mapped[str] = mapped_column(String(64), default="Asia/Kolkata", nullable=False)
+    digest_frequency: Mapped[str] = mapped_column(String(16), default="daily", nullable=False)  # off|daily|weekly
+    cooldown_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+
+
+class TelegramDelivery(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """One alert delivery attempt history row per (user, dedup key, send cycle).
+
+    ``dedup_key`` is unique per user so re-running producers is idempotent.
+    """
+
+    __tablename__ = "telegram_deliveries"
+    __table_args__ = (
+        UniqueConstraint("user_id", "dedup_key", name="uq_telegram_delivery_dedup"),
+        Index("ix_telegram_deliveries_pending", "status", "scheduled_for"),
+        Index("ix_telegram_deliveries_user_created", "user_id", "created_at"),
+    )
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    link_id: Mapped[str | None] = mapped_column(ForeignKey("telegram_links.id"))
+    category: Mapped[str] = mapped_column(String(16), nullable=False)  # market|news|research|health|briefings|system
+    priority: Mapped[str] = mapped_column(String(16), default="NORMAL", nullable=False)  # CRITICAL|HIGH|NORMAL|LOW
+    dedup_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="pending", nullable=False)
+    # pending|sent|failed|suppressed  (suppressed = paused/quiet/cooldown/priority/category)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    provider_message_id: Mapped[str | None] = mapped_column(String(64))
+    scheduled_for: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    meta: Mapped[dict[str, Any]] = mapped_column("metadata", JSONType, default=dict)

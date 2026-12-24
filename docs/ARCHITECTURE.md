@@ -188,6 +188,24 @@ constraints for provider items, prediction snapshots and outcomes.
 - Scale-out: move APScheduler jobs to Celery workers backed by Redis; the job
   queue semantics stay pull-based for research workers.
 
+## 10b. Telegram intelligence bot
+
+Optional delivery channel over the same notification triggers — no parallel
+rules engine. `NotificationService` remains the single place that decides
+which events/predictions/provider warnings become notifications (thresholds,
+quiet hours, dedup, priorities); a lazy hook mirrors each stored
+notification into a per-user `telegram_deliveries` queue row
+(`services/telegram_dispatch.py`), and a scheduler job sends due rows via
+the Bot API client (`services/telegram_client.py`, httpx). Account linking
+is code-based (`telegram_link_codes`, hashed, 10-minute single-use);
+commands (`services/telegram_commands.py`) read stored data through existing
+services and are scoped to the linked user. Inbound delivery is a
+secret-token-authenticated webhook (`POST /api/telegram/webhook`) with
+update-id replay and message-age guards, or polling for local development.
+Market-movement alerts come from a scheduler scan over stored daily bars
+for watchlisted instruments; briefings/digests are generated only when
+stored source data exists. See `TELEGRAM_BOT_SETUP.md`.
+
 ## 11. What this architecture deliberately does NOT do
 
 - No order placement, brokerage credentials or trading endpoints.

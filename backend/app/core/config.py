@@ -110,6 +110,18 @@ class Settings(BaseSettings):
     fcm_service_account_json: str = ""
     fcm_project_id: str = ""
 
+    # Telegram intelligence bot (feature is disabled until a token is set;
+    # the token is a backend secret and must never reach the frontend)
+    telegram_bot_token: str = ""
+    telegram_webhook_secret: str = ""
+    telegram_mode: str = "webhook"  # webhook (production) | polling (local dev)
+    telegram_poll_interval_seconds: int = 30
+    telegram_market_scan_interval_minutes: int = 15
+    telegram_dispatch_interval_seconds: int = 30
+    telegram_normal_batch_delay_minutes: int = 15
+    telegram_max_send_attempts: int = 3
+    telegram_digest_time: str = "08:00"
+
     # Behaviour
     demo_mode: bool = False
     scheduler_enabled: bool = False
@@ -184,6 +196,10 @@ class Settings(BaseSettings):
     @property
     def auth_cookie_secure_effective(self) -> bool:
         return self.auth_cookie_secure if self.auth_cookie_secure is not None else self.is_production
+
+    @property
+    def telegram_configured(self) -> bool:
+        return bool(self.telegram_bot_token)
 
     @property
     def auth_optional_in_dev(self) -> bool:

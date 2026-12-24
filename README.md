@@ -274,6 +274,10 @@ validation, health/readiness endpoints, hosting limitations and manual steps:
 reference: [`docs/ENVIRONMENT_VARIABLES.md`](docs/ENVIRONMENT_VARIABLES.md).
 Google AI Studio constraint: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md#6-domain-https-cors-cookies-and-reverse-proxy).
 
+Optional Telegram intelligence bot (alerts, commands, digests to your own
+Telegram chat; disabled until `TELEGRAM_BOT_TOKEN` is set in the backend
+environment): [`docs/TELEGRAM_BOT_SETUP.md`](docs/TELEGRAM_BOT_SETUP.md).
+
 ## Milestones
 
 Implementation is progressive and honestly tracked:

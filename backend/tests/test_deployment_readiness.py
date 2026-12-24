@@ -120,16 +120,16 @@ def test_health_endpoints_and_readiness(client, db):
     db.commit()
     assert client.get("/api/health/ready").status_code == 503
     db.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)"))
-    db.execute(text("INSERT INTO alembic_version (version_num) VALUES ('d5a91c3f82e6')"))
+    db.execute(text("INSERT INTO alembic_version (version_num) VALUES ('e7b3c9a45d18')"))
     db.commit()
     ready = client.get("/api/health/ready")
     assert ready.status_code == 200, ready.text
     assert ready.json()["status"] == "ready"
-    assert ready.json()["revision"] == "d5a91c3f82e6"
+    assert ready.json()["revision"] == "e7b3c9a45d18"
     db.execute(text("UPDATE alembic_version SET version_num = 'older_revision'"))
     db.commit()
     assert client.get("/api/health/ready").status_code == 503
-    db.execute(text("UPDATE alembic_version SET version_num = 'd5a91c3f82e6'"))
+    db.execute(text("UPDATE alembic_version SET version_num = 'e7b3c9a45d18'"))
     db.commit()
     legacy = client.get("/api/health").json()
     assert legacy["status"] in {"ok", "degraded"}
@@ -194,7 +194,7 @@ def test_ci_workflow_and_single_alembic_head():
     cfg = Config(str(ROOT / "backend" / "alembic.ini"))
     cfg.set_main_option("script_location", str(ROOT / "backend" / "alembic"))
     heads = ScriptDirectory.from_config(cfg).get_heads()
-    assert len(heads) == 1 and heads[0] == "d5a91c3f82e6"
+    assert len(heads) == 1 and heads[0] == "e7b3c9a45d18"
 
 
 def test_documented_environment_and_backup_files_exist():
@@ -206,3 +206,26 @@ def test_documented_environment_and_backup_files_exist():
         assert (ROOT / name).exists()
     assert "pg_dump" in (docs / "BACKUP_AND_RECOVERY.md").read_text(encoding="utf-8")
     assert "pg_restore" in (docs / "BACKUP_AND_RECOVERY.md").read_text(encoding="utf-8")
+
+
+def test_every_setting_is_in_env_example_and_env_docs():
+    """Release-readiness guard: no Settings field may ship undocumented.
+
+    A variable counts as present in .env.example when it appears as an active
+    or commented-out assignment (commented form is used for optional nullable
+    settings whose empty value must not be exported). Private fields
+    (leading underscore) are excluded.
+    """
+    import re
+
+    expected = {
+        name.upper() for name in Settings.model_fields if not name.startswith("_")
+    }
+    env_text = (ROOT / ".env.example").read_text(encoding="utf-8")
+    present = set(re.findall(r"^#?\s*([A-Z][A-Z0-9_]*)\s*=", env_text, re.M))
+    missing_env = sorted(expected - present)
+    assert not missing_env, f"Settings fields missing from .env.example: {missing_env}"
+
+    docs_text = (ROOT / "docs" / "ENVIRONMENT_VARIABLES.md").read_text(encoding="utf-8")
+    missing_docs = sorted(key for key in expected if key not in docs_text)
+    assert not missing_docs, f"Settings fields missing from ENVIRONMENT_VARIABLES.md: {missing_docs}"

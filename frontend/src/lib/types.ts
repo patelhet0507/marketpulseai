@@ -519,6 +519,56 @@ export interface MarketSession {
   calendar_fully_verified: boolean;
 }
 
+export interface TelegramPreference {
+  enabled: boolean;
+  paused: boolean;
+  categories: Record<string, boolean>;
+  min_price_move_pct: number;
+  minimum_priority: string;
+  quiet_hours_start?: string | null;
+  quiet_hours_end?: string | null;
+  timezone: string;
+  digest_frequency: string;
+  cooldown_minutes: number;
+}
+
+export interface TelegramStatus {
+  configured: boolean;
+  mode: string;
+  linked: boolean;
+  username?: string | null;
+  linked_at?: string | null;
+  last_seen_at?: string | null;
+  preferences: TelegramPreference | null;
+  note: string;
+}
+
+export interface TelegramLinkCode {
+  code: string;
+  expires_at: string;
+  note: string;
+}
+
+export interface TelegramDelivery {
+  id: string;
+  category: string;
+  priority: string;
+  title: string;
+  body: string;
+  status: string;
+  attempts: number;
+  last_error?: string | null;
+  scheduled_for: string;
+  sent_at?: string | null;
+  created_at: string;
+}
+
+export interface TelegramTestResult {
+  queued: boolean;
+  detail: string;
+  delivery_id?: string | null;
+}
+
 export interface MarketDataQualitySummary {
   generated_at: string;
   stale_after_days: number;

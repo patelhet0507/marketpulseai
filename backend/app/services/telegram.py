@@ -1,0 +1,259 @@
+"""Telegram account linking, preferences and message formatting.
+
+Ownership rule: a chat is bound to an account only by redeeming a
+short-lived, single-use code that was issued to an authenticated dashboard
+session. Codes are stored hashed (token pepper), expire in 10 minutes, and
+are invalidated when a new code is issued for the same user. A username is
+display metadata only - it never authenticates anyone.
+
+Chat ids are stored server-side only; nothing in this module returns them to
+the frontend.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import secrets
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.core.security import constant_time_equal, hash_token
+from app.db.base import utcnow
+from app.models.telegram import TelegramLink, TelegramLinkCode, TelegramPreference
+
+CATEGORIES = ("market", "news", "research", "health", "briefings")
+LINK_CODE_TTL_MINUTES = 10
+PRIORITY_RANK = {"LOW": 0, "NORMAL": 1, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
+RANK_PRIORITY = {0: "LOW", 1: "NORMAL", 2: "HIGH", 3: "CRITICAL"}
+DEFAULT_CATEGORIES = {name: True for name in CATEGORIES}
+MESSAGE_LIMIT = 4096
+
+
+class TelegramLinkError(ValueError):
+    """User-facing linking failure (message safe to show in Telegram)."""
+
+
+def normalize_priority(value: str | None) -> str:
+    rank = PRIORITY_RANK.get(str(value or "NORMAL").upper(), 1)
+    return RANK_PRIORITY[rank]
+
+
+def priority_rank(value: str | None) -> int:
+    return PRIORITY_RANK.get(str(value or "NORMAL").upper(), 1)
+
+
+# --------------------------------------------------------------------------- #
+# Linking
+# --------------------------------------------------------------------------- #
+
+
+def _code_digest(code: str, settings: Settings) -> str:
+    return hash_token(code.strip().upper(), settings)
+
+
+def create_link_code(db: Session, user_id: str, settings: Settings) -> tuple[str, datetime]:
+    """Issue a fresh single-use code (plaintext returned once, never stored)."""
+    now = utcnow()
+    # Invalidate any outstanding codes for this user.
+    outstanding = db.scalars(
+        select(TelegramLinkCode).where(
+            TelegramLinkCode.user_id == user_id,
+            TelegramLinkCode.used_at.is_(None),
+        )
+    ).all()
+    for row in outstanding:
+        row.used_at = now
+    alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no confusable 0/O, 1/I/L
+    code = "".join(secrets.choice(alphabet) for _ in range(10))
+    expires_at = now + timedelta(minutes=LINK_CODE_TTL_MINUTES)
+    db.add(
+        TelegramLinkCode(
+            user_id=user_id,
+            code_hash=_code_digest(code, settings),
+            expires_at=expires_at,
+        )
+    )
+    db.flush()
+    return code, expires_at
+
+
+def redeem_link_code(
+    db: Session,
+    settings: Settings,
+    *,
+    chat_id: str,
+    telegram_user_id: str | None,
+    username: str | None,
+    code: str,
+) -> TelegramLink:
+    digest = _code_digest(code, settings)
+    row = db.scalar(select(TelegramLinkCode).where(TelegramLinkCode.code_hash == digest))
+    now = utcnow()
+    if row is None or row.used_at is not None or _aware(row.expires_at) <= now:
+        raise TelegramLinkError(
+            "That linking code is invalid, expired, or already used. "
+            "Generate a new code in MarketPulse (Settings -> Telegram) and try again."
+        )
+    chat = str(chat_id)
+    existing_for_chat = db.scalar(
+        select(TelegramLink).where(TelegramLink.chat_id == chat, TelegramLink.status == "linked")
+    )
+    if existing_for_chat is not None and existing_for_chat.user_id != row.user_id:
+        raise TelegramLinkError(
+            "This Telegram chat is already linked to a different MarketPulse account. "
+            "Use /unlink there first if it is yours."
+        )
+    link = db.scalar(select(TelegramLink).where(TelegramLink.user_id == row.user_id))
+    if link is None:
+        link = TelegramLink(user_id=row.user_id, chat_id=chat)
+        db.add(link)
+    link.chat_id = chat
+    link.telegram_user_id = telegram_user_id
+    link.telegram_username = username
+    link.status = "linked"
+    link.linked_at = now
+    link.last_seen_at = now
+    row.used_at = now
+    db.flush()
+    return link
+
+
+def get_link_for_user(db: Session, user_id: str) -> TelegramLink | None:
+    link = db.scalar(select(TelegramLink).where(TelegramLink.user_id == user_id))
+    if link is not None and link.status == "linked":
+        return link
+    return None
+
+
+def get_link_for_chat(db: Session, chat_id: str) -> TelegramLink | None:
+    link = db.scalar(
+        select(TelegramLink).where(TelegramLink.chat_id == str(chat_id), TelegramLink.status == "linked")
+    )
+    return link
+
+
+def touch_link(db: Session, link: TelegramLink) -> None:
+    link.last_seen_at = utcnow()
+    db.flush()
+
+
+def unlink(db: Session, user_id: str) -> bool:
+    link = db.scalar(select(TelegramLink).where(TelegramLink.user_id == user_id))
+    if link is None or link.status != "linked":
+        return False
+    link.status = "unlinked"
+    db.flush()
+    return True
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+# --------------------------------------------------------------------------- #
+# Preferences
+# --------------------------------------------------------------------------- #
+
+
+def get_preferences(db: Session, user_id: str) -> TelegramPreference:
+    row = db.scalar(select(TelegramPreference).where(TelegramPreference.user_id == user_id))
+    if row is None:
+        row = TelegramPreference(
+            user_id=user_id,
+            enabled=True,
+            paused=False,
+            categories=dict(DEFAULT_CATEGORIES),
+            min_price_move_pct=5.0,
+            minimum_priority="NORMAL",
+            quiet_hours_start=None,
+            quiet_hours_end=None,
+            timezone="Asia/Kolkata",
+            digest_frequency="daily",
+            cooldown_minutes=60,
+        )
+        db.add(row)
+        db.flush()
+    if not isinstance(row.categories, dict):
+        row.categories = dict(DEFAULT_CATEGORIES)
+    return row
+
+
+def validate_timezone(name: str | None) -> str:
+    candidate = (name or "Asia/Kolkata").strip()
+    try:
+        ZoneInfo(candidate)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise TelegramLinkError(f"Unknown timezone {candidate!r}. Use an IANA name like Asia/Kolkata.")
+    return candidate
+
+
+# --------------------------------------------------------------------------- #
+# Formatting (Telegram HTML; everything user/source-derived is escaped)
+# --------------------------------------------------------------------------- #
+
+
+def esc(value: object) -> str:
+    return html.escape(str(value), quote=True)
+
+
+def format_message(title: str, sections: list[tuple[str | None, str]], *, footer: str | None = None) -> str:
+    parts = [f"<b>{esc(title)}</b>"]
+    for label, body in sections:
+        body = (body or "").strip()
+        if not body:
+            continue
+        if label:
+            parts.append(f"<b>{esc(label)}:</b>\n{body}")
+        else:
+            parts.append(body)
+    if footer:
+        parts.append(f"<i>{esc(footer)}</i>")
+    return "\n\n".join(parts)
+
+
+def split_message(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
+    """Split on line boundaries; hard-wrap any single over-long line."""
+    if len(text) <= limit:
+        return [text]
+    chunks: list[str] = []
+    current = ""
+    for line in text.split("\n"):
+        pieces = [line[i: i + limit] for i in range(0, len(line), limit)] if len(line) > limit else [line]
+        for piece in pieces:
+            candidate = f"{current}\n{piece}" if current else piece
+            if len(candidate) > limit and current:
+                chunks.append(current)
+                current = piece
+            else:
+                current = candidate
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def format_timestamp(value: datetime | None, timezone_name: str | None = None) -> str:
+    if value is None:
+        return "unknown"
+    aware = _aware(value)
+    try:
+        tz = ZoneInfo(timezone_name or "UTC")
+    except (ZoneInfoNotFoundError, ValueError):
+        tz = ZoneInfo("UTC")
+    local = aware.astimezone(tz)
+    offset = local.strftime("%z")
+    offset_text = f"{offset[:3]}:{offset[3:]}" if len(offset) == 5 else offset
+    return f"{local.strftime('%Y-%m-%d %H:%M')} {local.strftime('%Z')} (UTC{offset_text})"
+
+
+def constant_time_code_match(candidate: str, settings: Settings, expected_digest: str) -> bool:
+    """Compare digests in constant time (defence in depth for link codes)."""
+    return constant_time_equal(_code_digest(candidate, settings), expected_digest)
+
+
+def sha256_hex(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()

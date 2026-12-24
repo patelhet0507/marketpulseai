@@ -82,6 +82,25 @@ must live in a secret manager / gitignored `.env`.
 | `EVALUATION_INTERVAL_MINUTES` | `60` | No | — | `evaluate_outcomes` interval |
 | `PRICE_REFRESH_INTERVAL_MINUTES` | `1440` | No | — | `refresh_prices` interval |
 | `AUTO_SEED_ON_STARTUP` | `false` | No | — | Keep false in production (never auto-seed real DB) |
+| `SCHEDULER_LEASE_SECONDS` | `300` | No | — | Scheduler lease TTL; a second process must not take over inside it |
+| `JOB_RETRY_BASE_SECONDS` | `30` | No | — | Background-job retry backoff base |
+| `JOB_RETRY_MAX_SECONDS` | `900` | No | — | Background-job retry backoff cap |
+| `JOB_STALE_AFTER_SECONDS` | `1800` | No | — | Running job older than this is treated as stale/abandoned |
+| `JOB_TIMEOUT_SECONDS` | `600` | No | — | Background-job execution timeout |
+| `COLAB_MAX_ATTEMPTS` | `3` | No | — | Max attempts for a Colab research job before it fails |
+
+Operational alert thresholds (evaluated by the scheduler/health service):
+
+| Variable | Default | Required (prod) | Secret | Description |
+|---|---|---|---|---|
+| `ALERT_REPEATED_FAILURES` | `3` | No | — | Consecutive provider failures before an alert |
+| `ALERT_RATE_LIMITS` | `2` | No | — | Rate-limit hits in-window before an alert |
+| `ALERT_FAILED_JOBS` | `5` | No | — | Failed background jobs before an alert |
+| `ALERT_EXPIRED_LEASES` | `1` | No | — | Expired scheduler leases before an alert |
+| `ALERT_STALE_DATA_HOURS` | `48` | No | — | Hours without successful ingestion before a stale-data alert |
+| `ALERT_WEBHOOK_ENABLED` | `false` | No | — | POST operational alerts to a webhook URL when enabled |
+| `ALERT_WEBHOOK_URL` | empty | No | **Yes** (URL may embed a token) | Alert webhook endpoint; keep in secret store, never frontend |
+| `ALERT_WEBHOOK_TIMEOUT_SECONDS` | `5.0` | No | — | Alert webhook request timeout |
 
 ## External providers and notifications
 
@@ -95,6 +114,20 @@ must live in a secret manager / gitignored `.env`.
 | `HTTP_TIMEOUT_SECONDS` | `20.0` | No | — | Outbound connector timeout |
 | `FCM_ENABLED`, `FCM_PROJECT_ID` | `false`, empty | No | — | Firebase server-side push switch and project identifier; keep disabled until validated |
 | `FCM_SERVICE_ACCOUNT_JSON` | empty | No | **Yes** | Path to service account or JSON string; backend secret store only, never frontend |
+
+Telegram bot (see `TELEGRAM_BOT_SETUP.md`; feature disabled until a token is set):
+
+| Variable | Default | Required (prod) | Secret | Description |
+|---|---|---|---|---|
+| `TELEGRAM_BOT_TOKEN` | empty | Only to enable bot | **Yes** | BotFather token; backend env/secret store only, never frontend or git |
+| `TELEGRAM_WEBHOOK_SECRET` | empty | Yes in webhook mode | **Yes** | Shared secret Telegram echoes in `X-Telegram-Bot-Api-Secret-Token`; webhook rejects requests without it |
+| `TELEGRAM_MODE` | `webhook` | No | — | `webhook` (public HTTPS, production) or `polling` (local development) |
+| `TELEGRAM_POLL_INTERVAL_SECONDS` | `30` | No | — | Polling-mode `getUpdates` interval |
+| `TELEGRAM_MARKET_SCAN_INTERVAL_MINUTES` | `15` | No | — | Stored-bar market movement scan cadence |
+| `TELEGRAM_DISPATCH_INTERVAL_SECONDS` | `30` | No | — | Delivery queue processing cadence |
+| `TELEGRAM_NORMAL_BATCH_DELAY_MINUTES` | `15` | No | — | Delay before NORMAL priority alerts are sent (batching) |
+| `TELEGRAM_MAX_SEND_ATTEMPTS` | `3` | No | — | Max send attempts per delivery before it is marked failed |
+| `TELEGRAM_DIGEST_TIME` | `08:00` | No | — | Local time (per-user timezone) for daily/weekly digests |
 
 Price-data honesty notes: there is **no** environment variable that enables
 real-time data or official NSE/BSE prices. `ENABLE_YAHOO_PRICES=true` only opts

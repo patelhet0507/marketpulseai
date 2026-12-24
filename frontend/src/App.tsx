@@ -24,6 +24,7 @@ import SettingsPage from "@/pages/settings-page";
 import SourcesPage from "@/pages/sources-page";
 import StockDetailPage from "@/pages/stock-detail-page";
 import StockExplorerPage from "@/pages/stock-explorer-page";
+import TelegramPage from "@/pages/telegram-page";
 import WatchlistsPage from "@/pages/watchlists-page";
 import { AuthProvider } from "@/lib/auth";
 
@@ -61,6 +62,7 @@ export default function App() {
               <Route path="/review" element={<ReviewPage />} />
             </Route>
             <Route path="/notifications" element={<NotificationsPage />} />
+            <Route path="/telegram" element={<TelegramPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>

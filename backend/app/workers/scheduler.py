@@ -111,6 +111,84 @@ async def price_job(settings: Settings) -> dict:
         db.close()
 
 
+async def telegram_dispatch_job(settings: Settings) -> dict:
+    if not settings.telegram_configured:
+        return {"skipped": True, "reason": "TELEGRAM_BOT_TOKEN is not configured"}
+    from app.services.telegram_client import TelegramError, get_telegram_client
+    from app.services.telegram_dispatch import process_pending
+
+    db = SessionLocal()
+    try:
+        client = get_telegram_client(settings)
+        return await process_pending(db, settings, client, limit=20)
+    except TelegramError as exc:
+        logger.warning("Telegram dispatch job failed: %s", sanitize_error(exc))
+        db.rollback()
+        return {"skipped": True, "error": sanitize_error(exc)}
+    finally:
+        db.close()
+
+
+async def telegram_market_scan_job(settings: Settings) -> dict:
+    if not settings.telegram_configured:
+        return {"skipped": True, "reason": "TELEGRAM_BOT_TOKEN is not configured"}
+    from app.services.telegram_dispatch import scan_market_movements
+
+    db = SessionLocal()
+    try:
+        return scan_market_movements(db, settings)
+    finally:
+        db.close()
+
+
+async def telegram_briefings_job(settings: Settings) -> dict:
+    if not settings.telegram_configured:
+        return {"skipped": True, "reason": "TELEGRAM_BOT_TOKEN is not configured"}
+    from app.services.telegram_dispatch import run_briefings
+
+    db = SessionLocal()
+    try:
+        return run_briefings(db, settings)
+    finally:
+        db.close()
+
+
+_poll_offset: int | None = None
+
+
+async def telegram_poll_job(settings: Settings) -> dict:
+    """Local-development polling mode (production should use the webhook)."""
+    global _poll_offset
+    if not settings.telegram_configured:
+        return {"skipped": True, "reason": "TELEGRAM_BOT_TOKEN is not configured"}
+    if settings.telegram_mode != "polling":
+        return {"skipped": True, "reason": "TELEGRAM_MODE is not polling"}
+    from app.services.telegram_client import TelegramError, get_telegram_client
+    from app.services.telegram_commands import handle_update
+
+    db = SessionLocal()
+    try:
+        client = get_telegram_client(settings)
+        updates = await client.get_updates(offset=_poll_offset, timeout=0)
+        for update in updates:
+            update_id = update.get("update_id")
+            if isinstance(update_id, int):
+                _poll_offset = update_id + 1
+            try:
+                await handle_update(db, settings, client, update)
+                db.commit()
+            except TelegramError:
+                db.rollback()
+                logger.warning("Telegram poll reply failed for update %s", update_id)
+        return {"updates": len(updates)}
+    except TelegramError as exc:
+        logger.warning("Telegram polling failed: %s", sanitize_error(exc))
+        db.rollback()
+        return {"skipped": True, "error": sanitize_error(exc)}
+    finally:
+        db.close()
+
+
 async def retry_due_job(settings: Settings) -> dict:
     """Re-run due retries using the registered handler for each job name."""
     db = SessionLocal()
@@ -209,6 +287,10 @@ JOB_HANDLERS: dict[str, Any] = {
     "expire_worker_leases": expire_worker_leases_job,
     "evaluate_alerts": evaluate_alerts_job,
     "scheduler_heartbeat": scheduler_heartbeat_job,
+    "telegram_dispatch": telegram_dispatch_job,
+    "telegram_market_scan": telegram_market_scan_job,
+    "telegram_briefings": telegram_briefings_job,
+    "telegram_poll": telegram_poll_job,
 }
 
 JOB_INTERVALS: dict[str, tuple[str, int]] = {
@@ -219,6 +301,10 @@ JOB_INTERVALS: dict[str, tuple[str, int]] = {
     "expire_worker_leases": ("minutes", 2),
     "evaluate_alerts": ("minutes", 5),
     "scheduler_heartbeat": ("minutes", 1),
+    "telegram_dispatch": ("seconds", 30),
+    "telegram_market_scan": ("minutes", 15),
+    "telegram_briefings": ("minutes", 15),
+    "telegram_poll": ("seconds", 30),
 }
 
 
@@ -354,6 +440,12 @@ def start_scheduler(settings: Settings):
             interval = settings.evaluation_interval_minutes
         elif name == "refresh_prices":
             interval = settings.price_refresh_interval_minutes
+        elif name == "telegram_dispatch":
+            interval = settings.telegram_dispatch_interval_seconds
+        elif name == "telegram_market_scan":
+            interval = settings.telegram_market_scan_interval_minutes
+        elif name == "telegram_poll":
+            interval = settings.telegram_poll_interval_seconds
         scheduler.add_job(
             _wrapped(name),
             IntervalTrigger(**{unit: max(1, interval)}, timezone="UTC"),
@@ -400,13 +492,21 @@ def get_scheduler_status(db: Any, settings: Settings) -> dict[str, Any]:
             interval = settings.evaluation_interval_minutes
         elif name == "refresh_prices":
             interval = settings.price_refresh_interval_minutes
+        elif name == "telegram_dispatch":
+            interval = settings.telegram_dispatch_interval_seconds
+        elif name == "telegram_market_scan":
+            interval = settings.telegram_market_scan_interval_minutes
+        elif name == "telegram_poll":
+            interval = settings.telegram_poll_interval_seconds
         stats = _job_stats.get(name, {})
         latest = db.scalar(
             select(JobExecution).where(JobExecution.job_name == name)
             .order_by(JobExecution.started_at.desc()).limit(1)
         )
         jobs.append({
-            "name": name, "interval_minutes": interval, "timezone": "UTC",
+            "name": name,
+            "interval_minutes": round(interval / 60, 2) if unit == "seconds" else interval,
+            "timezone": "UTC",
             "max_instances": 1, "coalesce": True, "misfire_grace_seconds": 300,
             "misfires": stats.get("misfires", 0), "failures": stats.get("failures", 0),
             "last_status": latest.status if latest else stats.get("last_status"),

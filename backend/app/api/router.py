@@ -17,6 +17,7 @@ from app.api.routes import (
     research,
     review,
     sources,
+    telegram,
     user,
 )
 
@@ -37,4 +38,5 @@ api_router.include_router(backtests.router)
 api_router.include_router(ml.router)
 api_router.include_router(sources.router)
 api_router.include_router(sources.ingestion_router)
+api_router.include_router(telegram.router)
 api_router.include_router(user.router)
