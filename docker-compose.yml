@@ -1,0 +1,113 @@
+# Local development / local production-like stack.
+# Placeholder defaults below are for LOCAL USE ONLY. Never use them in production:
+# supply real values via .env (gitignored) or your host's secret manager.
+
+x-backend-env: &backend-env
+  ENVIRONMENT: ${ENVIRONMENT:-development}
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-marketpulse}:${POSTGRES_PASSWORD:-marketpulse}@postgres:5432/${POSTGRES_DB:-marketpulse}
+  REDIS_URL: ${REDIS_URL:-}
+  AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-}
+  AUTH_ISSUER: ${AUTH_ISSUER:-marketpulse-ai}
+  AUTH_AUDIENCE: ${AUTH_AUDIENCE:-marketpulse-ai-api}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173,http://127.0.0.1:5173}
+  TRUSTED_HOSTS: ${TRUSTED_HOSTS:-localhost,127.0.0.1,backend}
+  API_KEY: ${API_KEY:-}
+  EXPERIMENT_TOKEN: ${EXPERIMENT_TOKEN:-}
+  REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-false}
+  PASSWORD_RESET_ENABLED: ${PASSWORD_RESET_ENABLED:-false}
+  SEC_USER_AGENT: ${SEC_USER_AGENT:-MarketPulseAI you@your-domain.com}
+  DEMO_MODE: ${DEMO_MODE:-false}
+  SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-false}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  LOG_FORMAT: ${LOG_FORMAT:-text}
+  DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+  DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+  DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
+  DB_POOL_RECYCLE: ${DB_POOL_RECYCLE:-1800}
+  DB_CONNECT_TIMEOUT: ${DB_CONNECT_TIMEOUT:-10}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-marketpulse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-marketpulse}
+      POSTGRES_DB: ${POSTGRES_DB:-marketpulse}
+    ports:
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
+    volumes:
+      - marketpulse_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-marketpulse} -d ${POSTGRES_DB:-marketpulse}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  redis:
+    image: redis:7-alpine
+    profiles: ["redis"]
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
+    volumes:
+      - marketpulse_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    environment: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-8000}:8000"
+    volumes:
+      - marketpulse_data:/app/.data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health/live', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000/api}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  scheduler:
+    build:
+      context: ./backend
+    profiles: ["scheduler"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.workers.run_scheduler"]
+    environment: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  marketpulse_pgdata:
+  marketpulse_redis:
+  marketpulse_data:

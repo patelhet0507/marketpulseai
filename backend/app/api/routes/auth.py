@@ -1,0 +1,559 @@
+"""Authentication, sessions, personal API keys and user administration."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
+from sqlalchemy import select
+
+from app.api.deps import DbSession, SettingsDep
+from app.core.config import Settings
+from app.core.password import PasswordPolicyError, hash_password, validate_password_strength
+from app.core.rbac import (
+    API_KEY_SCOPES,
+    Permission,
+    Role,
+    can_manage_role,
+    permissions_for_role,
+    require_permission,
+)
+from app.core.security import AuthContext, generate_token, hash_token, require_api_key
+from app.core.tokens import ACCESS_COOKIE, CSRF_COOKIE, REFRESH_COOKIE, hash_token as digest_token
+from app.db.base import new_uuid, utcnow
+from app.models.user import ApiToken, RefreshToken, User
+from app.schemas.auth import (
+    AuthSessionOut,
+    ChangePasswordRequest,
+    LoginRequest,
+    PasswordResetConfirm,
+    PasswordResetRequest,
+    PersonalKeyCreate,
+    PersonalKeyCreated,
+    PersonalKeyOut,
+    ProfileUpdate,
+    PublicAuthConfig,
+    RefreshRequest,
+    RegisterRequest,
+    SessionOut,
+    UserCreate,
+    UserOut,
+    UserUpdate,
+)
+from app.services.audit import audit_request
+from app.services.auth import (
+    authenticate_user,
+    change_password,
+    consume_reset_token,
+    create_reset_token,
+    ensure_bootstrap_owner,
+    revoke_all_user_sessions,
+    revoke_session,
+    rotate_refresh,
+)
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+def _set_auth_cookies(response: Response, issued, settings: Settings) -> None:
+    if not settings.cookie_auth_enabled:
+        return
+    secure = settings.auth_cookie_secure_effective
+    samesite = settings.auth_cookie_samesite
+    domain = settings.auth_cookie_domain
+    response.set_cookie(
+        ACCESS_COOKIE, issued.access_token, httponly=True, secure=secure,
+        samesite=samesite, path="/api", max_age=settings.access_token_ttl_seconds, domain=domain,
+    )
+    response.set_cookie(
+        REFRESH_COOKIE, issued.refresh_token, httponly=True, secure=secure,
+        samesite=samesite, path="/api/auth", max_age=settings.refresh_token_ttl_seconds, domain=domain,
+    )
+    response.set_cookie(
+        CSRF_COOKIE, issued.csrf_token, httponly=False, secure=secure,
+        samesite=samesite, path="/api", max_age=settings.access_token_ttl_seconds, domain=domain,
+    )
+
+
+def _clear_auth_cookies(response: Response, settings: Settings) -> None:
+    for name, path in ((ACCESS_COOKIE, "/api"), (REFRESH_COOKIE, "/api/auth"), (CSRF_COOKIE, "/api")):
+        response.delete_cookie(
+            name, path=path, domain=settings.auth_cookie_domain,
+            secure=settings.auth_cookie_secure_effective, samesite=settings.auth_cookie_samesite,
+        )
+
+
+def _session_out(user: User, issued, ctx: AuthContext) -> AuthSessionOut:
+    return AuthSessionOut(
+        user=UserOut.model_validate(user),
+        permissions=sorted(permissions_for_role(user.role)),
+        csrf_token=issued.csrf_token,
+        access_token=issued.access_token,
+        expires_at=issued.expires_at,
+        session_id=issued.session_id,
+        auth_method=ctx.auth_method if ctx else "password",
+    )
+
+
+@router.get("/config", response_model=PublicAuthConfig)
+def auth_config(settings: SettingsDep):
+    return PublicAuthConfig(
+        auth_required=settings.auth_required,
+        registration_enabled=settings.registration_enabled,
+        password_reset_enabled=settings.password_reset_enabled,
+        password_min_length=settings.password_min_length,
+        cookie_auth_enabled=settings.cookie_auth_enabled,
+        cookie_secure=settings.auth_cookie_secure_effective,
+        access_token_ttl_seconds=settings.access_token_ttl_seconds,
+        roles=[r.value for r in Role],
+    )
+
+
+@router.post("/login", response_model=AuthSessionOut)
+def login(payload: LoginRequest, request: Request, response: Response, db: DbSession, settings: SettingsDep):
+    issued = authenticate_user(db, settings, email=payload.email, password=payload.password, request=request)
+    session_row = db.get(RefreshToken, issued.session_id)
+    user = db.get(User, session_row.user_id)
+    _set_auth_cookies(response, issued, settings)
+    return _session_out(user, issued, AuthContext(kind="user", scopes=frozenset(), auth_method="password"))
+
+
+@router.post("/register", response_model=None, status_code=status.HTTP_201_CREATED)
+def register(payload: RegisterRequest, request: Request, response: Response, db: DbSession, settings: SettingsDep):
+    if not settings.registration_enabled:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Registration is disabled")
+    email = str(payload.email).strip().lower()
+    existing = db.scalar(select(User).where(User.email == email))
+    if existing is not None:
+        # Do not reveal account existence through registration either.
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unable to create account")
+    try:
+        validate_password_strength(payload.password, settings)
+    except PasswordPolicyError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    is_active = not settings.auth_require_activation
+    user = User(
+        id=new_uuid(),
+        email=email,
+        display_name=payload.display_name.strip(),
+        password_hash=hash_password(payload.password, settings),
+        role=Role.VIEWER.value,
+        is_active=is_active,
+        is_verified=False,
+        token_version=0,
+        failed_login_count=0,
+        password_changed_at=utcnow(),
+        deactivated_at=None if is_active else utcnow(),
+    )
+    db.add(user)
+    audit_request(
+        db, request, actor=email, action="auth.user.register", outcome="SUCCESS",
+        entity_type="user", entity_id=user.id,
+        detail={"role": user.role, "requires_activation": not is_active},
+        actor_user_id=user.id, trust_proxy=settings.trust_proxy_headers,
+    )
+    db.commit()
+    if not is_active:
+        return JSONResponse(
+            {"user": UserOut.model_validate(user).model_dump(mode="json"),
+             "permissions": sorted(permissions_for_role(user.role)),
+             "auth_method": "pending_activation",
+             "message": "Account created; activation required by an administrator."},
+            status_code=202,
+        )
+    issued = authenticate_user(db, settings, email=email, password=payload.password, request=request)
+    user = db.get(User, user.id)
+    out = JSONResponse(
+        _session_out(user, issued, AuthContext(kind="user", scopes=frozenset(), auth_method="password")).model_dump(mode="json"),
+        status_code=201,
+    )
+    _set_auth_cookies(out, issued, settings)
+    return out
+
+
+@router.post("/refresh", response_model=AuthSessionOut)
+def refresh(request: Request, response: Response, db: DbSession, settings: SettingsDep,
+            payload: RefreshRequest | None = Body(default=None)):
+    token = request.cookies.get(REFRESH_COOKIE) if request is not None else None
+    if not token and payload is not None:
+        token = payload.refresh_token
+    if not token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing refresh token")
+    issued = rotate_refresh(db, settings, token, request=request)
+    session_row = db.get(RefreshToken, issued.session_id)
+    user = db.get(User, session_row.user_id)
+    _set_auth_cookies(response, issued, settings)
+    return _session_out(user, issued, AuthContext(kind="user", scopes=frozenset(), auth_method="refresh"))
+
+
+@router.post("/logout")
+def logout(request: Request, response: Response, db: DbSession, settings: SettingsDep):
+    ctx: AuthContext | None = getattr(request.state, "principal", None)
+    refreshed = False
+    refresh_token = request.cookies.get(REFRESH_COOKIE)
+    if refresh_token:
+        session = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == digest_token(refresh_token)))
+        if session is not None:
+            refreshed = revoke_session(db, session.id, reason="logout", request=request, settings=settings)
+    if not refreshed and ctx and ctx.session_id:
+        revoke_session(db, ctx.session_id, reason="logout", request=request, settings=settings)
+    elif not refreshed and ctx and ctx.user_id and ctx.kind in {"user"}:
+        revoke_all_user_sessions(db, ctx.user_id, reason="logout", request=request, settings=settings)
+    db.commit()
+    _clear_auth_cookies(response, settings)
+    return {"logged_out": True}
+
+
+@router.get("/me")
+def me(db: DbSession, ctx: AuthContext = Depends(require_api_key)):
+    user = db.get(User, ctx.user_id) if ctx.user_id else None
+    return {
+        "user": UserOut.model_validate(user) if user else None,
+        "permissions": sorted(ctx.permissions),
+        "role": user.role if user else "OWNER",
+        "session_id": ctx.session_id,
+        "auth_method": ctx.auth_method,
+        "actor": ctx.actor,
+    }
+
+
+@router.patch("/me")
+def update_me(payload: ProfileUpdate, request: Request, db: DbSession, settings: SettingsDep,
+              ctx: AuthContext = Depends(require_api_key)):
+    if not ctx.user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Profile updates require a user account")
+    user = db.get(User, ctx.user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    user.display_name = payload.display_name.strip()
+    audit_request(
+        db, request, actor=ctx.actor, action="auth.profile.update", outcome="SUCCESS",
+        entity_type="user", entity_id=user.id, detail={"display_name": user.display_name},
+        actor_user_id=user.id, trust_proxy=settings.trust_proxy_headers,
+    )
+    db.commit()
+    return UserOut.model_validate(user)
+
+
+@router.post("/change-password")
+def change_own_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    response: Response,
+    db: DbSession,
+    settings: SettingsDep,
+    ctx: AuthContext = Depends(require_api_key),
+):
+    if not ctx.user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Password change requires a user account")
+    user = db.get(User, ctx.user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    change_password(db, settings, user, current_password=payload.current_password,
+                    new_password=payload.new_password, request=request)
+    _clear_auth_cookies(response, settings)
+    return {"changed": True, "sessions_revoked": True}
+
+
+@router.post("/password-reset/request", status_code=status.HTTP_202_ACCEPTED)
+def request_password_reset(payload: PasswordResetRequest, request: Request, db: DbSession, settings: SettingsDep):
+    # Identical response regardless of whether the account exists.
+    message = {"detail": "If the account exists and recovery is enabled, a one-time reset token has been issued."}
+    if settings.password_reset_enabled:
+        user = db.scalar(select(User).where(User.email == str(payload.email).strip().lower()))
+        if user is not None and user.is_active:
+            create_reset_token(db, settings, user, requested_by="self-service", request=request)
+        else:
+            audit_request(
+                db, request, actor="unknown", action="auth.password_reset.request", outcome="FAILURE",
+                entity_type="user", detail={"reason": "unknown_or_inactive"},
+                trust_proxy=settings.trust_proxy_headers,
+            )
+            db.commit()
+    else:
+        audit_request(
+            db, request, actor="unknown", action="auth.password_reset.request", outcome="DENIED",
+            entity_type="user", detail={"reason": "disabled"},
+            trust_proxy=settings.trust_proxy_headers,
+        )
+        db.commit()
+    return message
+
+
+@router.post("/password-reset/confirm")
+def confirm_password_reset(
+    payload: PasswordResetConfirm, request: Request, response: Response, db: DbSession, settings: SettingsDep
+):
+    if not settings.password_reset_enabled:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Password recovery is disabled")
+    consume_reset_token(db, settings, payload.token, payload.new_password, request=request)
+    _clear_auth_cookies(response, settings)
+    return {"reset": True}
+
+
+@router.get("/sessions", response_model=list[SessionOut])
+def list_sessions(request: Request, db: DbSession, ctx: AuthContext = Depends(require_api_key)):
+    if not ctx.user_id:
+        return []
+    rows = db.scalars(
+        select(RefreshToken).where(RefreshToken.user_id == ctx.user_id).order_by(RefreshToken.created_at.desc())
+    ).all()
+    return [
+        SessionOut(
+            id=row.id, created_at=row.created_at, expires_at=row.expires_at,
+            ip_address=row.ip_address, user_agent=row.user_agent,
+            revoked_at=row.revoked_at, used_at=row.used_at,
+            is_current=row.id == ctx.session_id,
+        )
+        for row in rows
+    ]
+
+
+@router.delete("/sessions/{session_id}")
+def revoke_own_session(session_id: str, request: Request, db: DbSession, settings: SettingsDep,
+                       ctx: AuthContext = Depends(require_api_key)):
+    if not ctx.user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Session management requires a user account")
+    session = db.get(RefreshToken, session_id)
+    if session is None or session.user_id != ctx.user_id:
+        raise HTTPException(status_code=404, detail="Session not found")
+    ok = revoke_session(db, session_id, reason="user_revoked", request=request, settings=settings)
+    db.commit()
+    return {"revoked": ok}
+
+
+@router.delete("/sessions")
+def revoke_all_own_sessions(request: Request, response: Response, db: DbSession, settings: SettingsDep,
+                            ctx: AuthContext = Depends(require_api_key)):
+    if not ctx.user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Session management requires a user account")
+    count = revoke_all_user_sessions(db, ctx.user_id, reason="user_revoked_all", request=request, settings=settings)
+    db.commit()
+    _clear_auth_cookies(response, settings)
+    return {"revoked": count}
+
+
+# -- personal API keys --------------------------------------------------------
+
+
+@router.get("/api-keys", response_model=list[PersonalKeyOut])
+def list_personal_keys(db: DbSession, ctx: AuthContext = Depends(require_api_key)):
+    if not ctx.user_id:
+        return []
+    rows = db.scalars(
+        select(ApiToken).where(ApiToken.user_id == ctx.user_id, ApiToken.kind == "personal")
+        .order_by(ApiToken.created_at.desc())
+    ).all()
+    return [PersonalKeyOut.model_validate(row) for row in rows]
+
+
+@router.post("/api-keys", response_model=PersonalKeyCreated, status_code=status.HTTP_201_CREATED)
+def create_personal_key(
+    payload: PersonalKeyCreate, request: Request, db: DbSession, settings: SettingsDep,
+    ctx: AuthContext = Depends(require_api_key),
+):
+    require_permission(ctx, Permission.API_KEYS_MANAGE)
+    if not ctx.user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="API keys require a user account")
+    user = db.get(User, ctx.user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    token = generate_token("mpk")
+    row = ApiToken(
+        id=new_uuid(),
+        name=payload.name.strip(),
+        token_hash=hash_token(token, settings),
+        prefix=token[:12],
+        kind="personal",
+        user_id=user.id,
+        scopes=list(dict.fromkeys(payload.scopes)),
+        expires_at=utcnow() + timedelta(days=payload.expires_in_days),
+    )
+    db.add(row)
+    audit_request(
+        db, request, actor=ctx.actor, action="auth.api_key.create", outcome="SUCCESS",
+        entity_type="api_token", entity_id=row.id,
+        detail={"name": row.name, "prefix": row.prefix, "scopes": row.scopes,
+                "expires_at": row.expires_at.isoformat(), "kind": "personal"},
+        actor_user_id=user.id, trust_proxy=settings.trust_proxy_headers,
+    )
+    db.commit()
+    return PersonalKeyCreated(**{**PersonalKeyOut.model_validate(row).model_dump(), "token": token})
+
+
+@router.post("/api-keys/{key_id}/rotate", response_model=PersonalKeyCreated)
+def rotate_personal_key(
+    key_id: str, request: Request, db: DbSession, settings: SettingsDep,
+    ctx: AuthContext = Depends(require_api_key),
+):
+    require_permission(ctx, Permission.API_KEYS_MANAGE)
+    row = db.get(ApiToken, key_id)
+    if row is None or row.user_id != ctx.user_id or row.kind != "personal":
+        raise HTTPException(status_code=404, detail="API key not found")
+    token = generate_token("mpk")
+    new_row = ApiToken(
+        id=new_uuid(),
+        name=row.name,
+        token_hash=hash_token(token, settings),
+        prefix=token[:12],
+        kind="personal",
+        user_id=row.user_id,
+        scopes=list(row.scopes or []),
+        expires_at=utcnow() + timedelta(days=30),
+        rotated_from_id=row.id,
+    )
+    db.add(new_row)
+    row.revoked = True
+    row.revoked_at = utcnow()
+    row.revoked_reason = "rotated"
+    audit_request(
+        db, request, actor=ctx.actor, action="auth.api_key.rotate", outcome="SUCCESS",
+        entity_type="api_token", entity_id=new_row.id,
+        detail={"old_key_id": row.id, "prefix": new_row.prefix, "scopes": new_row.scopes},
+        actor_user_id=ctx.user_id, trust_proxy=settings.trust_proxy_headers,
+    )
+    db.commit()
+    return PersonalKeyCreated(**{**PersonalKeyOut.model_validate(new_row).model_dump(), "token": token})
+
+
+@router.delete("/api-keys/{key_id}")
+def revoke_personal_key(
+    key_id: str, request: Request, db: DbSession, settings: SettingsDep,
+    ctx: AuthContext = Depends(require_api_key),
+):
+    require_permission(ctx, Permission.API_KEYS_MANAGE)
+    row = db.get(ApiToken, key_id)
+    if row is None or row.user_id != ctx.user_id or row.kind != "personal":
+        raise HTTPException(status_code=404, detail="API key not found")
+    row.revoked = True
+    row.revoked_at = utcnow()
+    row.revoked_reason = "user_revoked"
+    audit_request(
+        db, request, actor=ctx.actor, action="auth.api_key.revoke", outcome="SUCCESS",
+        entity_type="api_token", entity_id=row.id, detail={"prefix": row.prefix},
+        actor_user_id=ctx.user_id, trust_proxy=settings.trust_proxy_headers,
+    )
+    db.commit()
+    return {"revoked": True}
+
+
+# -- user administration -------------------------------------------------------
+
+
+@router.get("/users", response_model=list[UserOut])
+def list_users(db: DbSession, ctx: AuthContext = Depends(require_api_key)):
+    require_permission(ctx, Permission.USERS_READ)
+    rows = db.scalars(select(User).order_by(User.created_at)).all()
+    return [UserOut.model_validate(row) for row in rows]
+
+
+@router.post("/users", response_model=UserOut, status_code=status.HTTP_201_CREATED)
+def admin_create_user(
+    payload: UserCreate, request: Request, db: DbSession, settings: SettingsDep,
+    ctx: AuthContext = Depends(require_api_key),
+):
+    require_permission(ctx, Permission.USERS_MANAGE)
+    actor = db.get(User, ctx.user_id) if ctx.user_id else None
+    actor_role = Role(actor.role) if actor else Role.OWNER
+    target_role = Role(payload.role)
+    if not can_manage_role(actor_role, target_role, actor_id=ctx.user_id):
+        raise HTTPException(status_code=403, detail="Not permitted to assign that role")
+    email = str(payload.email).strip().lower()
+    if db.scalar(select(User).where(User.email == email)) is not None:
+        raise HTTPException(status_code=409, detail="Email already registered")
+    try:
+        validate_password_strength(payload.password, settings)
+    except PasswordPolicyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    user = User(
+        id=new_uuid(), email=email, display_name=payload.display_name.strip(),
+        password_hash=hash_password(payload.password, settings), role=target_role.value,
+        is_active=True, is_verified=True, token_version=0, failed_login_count=0,
+        password_changed_at=utcnow(),
+    )
+    db.add(user)
+    audit_request(
+        db, request, actor=ctx.actor, action="auth.user.create", outcome="SUCCESS",
+        entity_type="user", entity_id=user.id,
+        detail={"email": email, "role": user.role}, actor_user_id=ctx.user_id,
+        trust_proxy=settings.trust_proxy_headers,
+    )
+    db.commit()
+    return UserOut.model_validate(user)
+
+
+@router.patch("/users/{user_id}", response_model=UserOut)
+def admin_update_user(
+    user_id: str, payload: UserUpdate, request: Request, db: DbSession, settings: SettingsDep,
+    ctx: AuthContext = Depends(require_api_key),
+):
+    require_permission(ctx, Permission.USERS_MANAGE)
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    actor = db.get(User, ctx.user_id) if ctx.user_id else None
+    actor_role = Role(actor.role) if actor else Role.OWNER
+    if user.role == Role.OWNER.value and actor_role != Role.OWNER:
+        raise HTTPException(status_code=403, detail="Owner account cannot be modified by non-owners")
+    changes = payload.model_dump(exclude_unset=True)
+    if "role" in changes and changes["role"] is not None:
+        target_role = Role(changes["role"])
+        if not can_manage_role(actor_role, target_role, actor_id=ctx.user_id, target_id=user.id):
+            raise HTTPException(status_code=403, detail="Not permitted to assign that role")
+        old_role = user.role
+        user.role = target_role.value
+        user.token_version += 1
+        audit_request(
+            db, request, actor=ctx.actor, action="auth.user.role_change", outcome="SUCCESS",
+            entity_type="user", entity_id=user.id,
+            detail={"from": old_role, "to": user.role}, actor_user_id=ctx.user_id,
+            trust_proxy=settings.trust_proxy_headers,
+        )
+    if "is_active" in changes and changes["is_active"] is not None:
+        if user.id == ctx.user_id and not changes["is_active"]:
+            raise HTTPException(status_code=400, detail="Cannot deactivate your own account")
+        if changes["is_active"] != user.is_active:
+            user.is_active = changes["is_active"]
+            user.deactivated_at = None if user.is_active else utcnow()
+            user.token_version += 1
+            audit_request(
+                db, request, actor=ctx.actor,
+                action="auth.user.activate" if user.is_active else "auth.user.deactivate",
+                outcome="SUCCESS", entity_type="user", entity_id=user.id,
+                detail={"is_active": user.is_active}, actor_user_id=ctx.user_id,
+                trust_proxy=settings.trust_proxy_headers,
+            )
+    if "display_name" in changes and changes["display_name"] is not None:
+        user.display_name = changes["display_name"].strip()
+    if "role" in changes or "is_active" in changes:
+        revoke_all_user_sessions(db, user.id, reason="account_privilege_change", request=request, settings=settings)
+    db.commit()
+    return UserOut.model_validate(user)
+
+
+@router.post("/users/{user_id}/reset-token")
+def admin_issue_reset_token(
+    user_id: str, request: Request, db: DbSession, settings: SettingsDep,
+    ctx: AuthContext = Depends(require_api_key),
+):
+    """Offline recovery: OWNER/ADMIN gets a single-display reset token to deliver out-of-band."""
+    require_permission(ctx, Permission.USERS_MANAGE)
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    actor = db.get(User, ctx.user_id) if ctx.user_id else None
+    actor_role = Role(actor.role) if actor else Role.OWNER
+    if user.role == Role.OWNER.value and actor_role != Role.OWNER:
+        raise HTTPException(status_code=403, detail="Owner account cannot be recovered by non-owners")
+    token = create_reset_token(db, settings, user, requested_by=ctx.actor, request=request)
+    return {
+        "user_id": user.id,
+        "reset_token": token,
+        "expires_in_minutes": 30,
+        "note": "Shown once. Deliver out-of-band; the server stores only a hash.",
+    }
+
+
+# Re-export for tests/CLI that need bootstrap owner creation.
+__all__ = ["router", "ensure_bootstrap_owner", "API_KEY_SCOPES"]

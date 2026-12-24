@@ -1,0 +1,78 @@
+# Production reference overlay (not deployed by this repository).
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# Required secrets must be exported or supplied in a gitignored .env file.
+# TLS is terminated by your external reverse proxy / load balancer.
+
+x-prod-backend-env: &prod-backend-env
+  ENVIRONMENT: production
+  DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+  REDIS_URL: ${REDIS_URL:-}
+  AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:?AUTH_SECRET_KEY is required}
+  TOKEN_HASH_PEPPER: ${TOKEN_HASH_PEPPER:?TOKEN_HASH_PEPPER is required}
+  CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS is required}
+  TRUSTED_HOSTS: ${TRUSTED_HOSTS:?TRUSTED_HOSTS is required}
+  SEC_USER_AGENT: ${SEC_USER_AGENT:?SEC_USER_AGENT is required}
+  AUTH_COOKIE_SECURE: "true"
+  AUTH_COOKIE_SAMESITE: ${AUTH_COOKIE_SAMESITE:-lax}
+  AUTH_COOKIE_DOMAIN: ${AUTH_COOKIE_DOMAIN:-}
+  TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-false}
+  API_KEY: ${API_KEY:-}
+  EXPERIMENT_TOKEN: ${EXPERIMENT_TOKEN:-}
+  REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-false}
+  PASSWORD_RESET_ENABLED: ${PASSWORD_RESET_ENABLED:-false}
+  LOG_LEVEL: ${LOG_LEVEL:-WARNING}
+  LOG_FORMAT: ${LOG_FORMAT:-json}
+  DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+  DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+  DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
+  DB_POOL_RECYCLE: ${DB_POOL_RECYCLE:-1800}
+  DB_CONNECT_TIMEOUT: ${DB_CONNECT_TIMEOUT:-10}
+  DEMO_MODE: "false"
+  SCHEDULER_ENABLED: "false"
+
+services:
+  postgres:
+    # Omit the local postgres service in production (use managed PostgreSQL),
+    # but keep it available when pointing DATABASE_URL at the compose service.
+    profiles: ["local-postgres"]
+    ports: []
+
+  redis:
+    profiles: ["local-redis"]
+    ports: []
+
+  backend:
+    environment: *prod-backend-env
+    # Managed PostgreSQL is external; no local postgres dependency by default.
+    depends_on: {}
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-8000}:8000"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+        reservations:
+          memory: 256M
+
+  frontend:
+    build:
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:?VITE_API_BASE_URL is required}
+    ports:
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-8080}:8080"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128M
+
+  scheduler:
+    environment: *prod-backend-env
+    depends_on: {}
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M

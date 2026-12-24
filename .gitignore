@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# Databases & local state
+*.db
+*.sqlite3
+backend/marketpulse.db
+backend/.data/
+
+# Node / frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/coverage/
+*.tsbuildinfo
+
+# Env & secrets
+.env
+.env.*
+!.env.example
+backend/.env
+frontend/.env
+*.pem
+*.key
+serviceAccountKey.json
+
+# Notebooks
+.ipynb_checkpoints/
+notebooks/outputs/
+notebooks/data/raw/
+notebooks/data/processed/
+
+# Editors / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

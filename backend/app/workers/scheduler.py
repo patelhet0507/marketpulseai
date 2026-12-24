@@ -1,0 +1,429 @@
+"""APScheduler background jobs with reliability, lease protection and observability.
+
+Jobs:
+- collect_news, evaluate_outcomes, refresh_prices (core)
+- retry_due_jobs (bounded exponential-backoff retries)
+- expire_worker_leases (Colab lease cleanup)
+- evaluate_alerts (in-app alert refresh)
+- scheduler_heartbeat (lease renewal + job recovery)
+
+Duplicate protection uses a single-row DB lease, so two scheduler processes
+cannot run the same tasks concurrently. Timezone is UTC throughout.
+"""
+
+from __future__ import annotations
+
+import socket
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+
+from app.core.config import Settings
+from app.core.logging import get_logger, log_event
+from app.db.base import utcnow
+from app.db.session import SessionLocal
+from app.models.market import Instrument
+from app.models.operations import JobExecution, SchedulerLease
+from app.models.sources import Source
+from app.models.user import WatchlistItem
+from app.services.outcomes import OutcomeService
+from app.services.reliability import AlertService, JobReliabilityService, build_alerts
+
+logger = get_logger(__name__)
+
+_scheduler = None
+_host_id = f"{socket.gethostname()[:100]}-{uuid.uuid4().hex[:6]}"
+_job_stats: dict[str, dict[str, Any]] = {}
+_startup_info: dict[str, Any] = {"stale_recovered": 0, "duplicate_rejected": False}
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+async def collect_job(settings: Settings) -> dict:
+    from app.services.ingestion import IngestionService
+
+    db = SessionLocal()
+    try:
+        service = IngestionService(db, settings)
+        sources = db.scalars(select(Source).where(Source.enabled.is_(True))).all()
+        runs = []
+        for source in sources:
+            try:
+                since = datetime.now(timezone.utc) - timedelta(hours=3)
+                run = await service.run_source(source, since=since, limit=50, commit=True, force=False)
+                runs.append({"source": source.key, "status": run.status, "outcome": run.outcome,
+                             "documents_ingested": run.documents_ingested, "errors": run.errors})
+                log_event(logger, 20, "Scheduled collection finished", component="ingestion",
+                          status=run.status, provider=source.key,
+                          records_processed=run.documents_ingested, records_rejected=run.errors)
+            except Exception:
+                logger.exception("Scheduled collection failed for %s", source.key)
+                db.rollback()
+                runs.append({"source": source.key, "status": "failed"})
+        return {
+            "records_processed": sum(r.get("documents_ingested", 0) for r in runs),
+            "records_rejected": sum(r.get("errors", 0) for r in runs),
+            "sources": len(runs), "runs": runs,
+        }
+    finally:
+        db.close()
+
+
+async def evaluate_job(settings: Settings) -> dict:
+    db = SessionLocal()
+    try:
+        result = OutcomeService(db, settings).evaluate_pending(limit=200)
+        logger.info("Outcome evaluation: %s", result)
+        return result if isinstance(result, dict) else {"result": str(result)}
+    finally:
+        db.close()
+
+
+async def price_job(settings: Settings) -> dict:
+    if not settings.enable_yahoo_prices:
+        return {"skipped": True, "reason": "ENABLE_YAHOO_PRICES is false"}
+    from app.services.market_data import PriceIngestionService
+
+    db = SessionLocal()
+    try:
+        instrument_ids = db.scalars(select(WatchlistItem.instrument_id).distinct()).all()
+        instruments = db.scalars(
+            select(Instrument).where(Instrument.id.in_(instrument_ids)).limit(20)
+        ).all() if instrument_ids else []
+        service = PriceIngestionService(db, settings)
+        processed = 0
+        for instrument in instruments:
+            try:
+                await service.fetch_and_store(instrument)
+                processed += 1
+            except Exception as exc:
+                logger.warning("Price refresh failed for %s: %s", instrument.ticker, exc)
+                db.rollback()
+        return {"records_processed": processed}
+    finally:
+        db.close()
+
+
+async def retry_due_job(settings: Settings) -> dict:
+    """Re-run due retries using the registered handler for each job name."""
+    db = SessionLocal()
+    try:
+        reliability = JobReliabilityService(db, settings, host_id=_host_id)
+        due = reliability.due_retries(limit=20)
+        executed = 0
+        for row in due:
+            handler = JOB_HANDLERS.get(row.job_name)
+            if handler is None:
+                log_event(logger, 30, "No handler registered for retryable job", component="jobs",
+                          job_id=row.id, job_name=row.job_name, status="failed")
+                row.status = "failed"
+                row.finished_at = utcnow()
+                row.next_retry_at = None
+                row.error = "No handler registered for retry"
+                db.commit()
+                continue
+            # Claim the due retry with a conditional update. Concurrent retry
+            # pollers cannot both own the same row; its retry counter and
+            # idempotency key remain attached to the original execution.
+            now = utcnow()
+            claimed = db.execute(
+                update(JobExecution)
+                .where(
+                    JobExecution.id == row.id,
+                    JobExecution.status == "retry_scheduled",
+                    JobExecution.next_retry_at <= now,
+                )
+                .values(status="running", next_retry_at=None)
+            )
+            if claimed.rowcount != 1:
+                db.rollback()
+                continue
+            db.commit()
+            await reliability.run_job(
+                row.job_name, lambda h=handler, s=settings: h(s),
+                retry_execution_id=row.id,
+            )
+            executed += 1
+        return {"records_processed": executed, "retries_executed": executed}
+    finally:
+        db.close()
+
+
+async def expire_worker_leases_job(settings: Settings) -> dict:
+    from app.services.colab import ColabService
+
+    db = SessionLocal()
+    try:
+        expired = ColabService(db, settings)._expire_leases()
+        if expired:
+            db.commit()
+            log_event(logger, 30, "Expired Colab job leases returned to queue", component="workers",
+                      status="warning", expired_leases=expired)
+        return {"records_processed": expired, "expired_leases": expired}
+    finally:
+        db.close()
+
+
+async def evaluate_alerts_job(settings: Settings) -> dict:
+    db = SessionLocal()
+    try:
+        from app.services.health import check_database, check_migrations
+
+        db_health, _ = check_database(db, settings)
+        if db_health.state != "HEALTHY":
+            raise RuntimeError("Database unavailable during alert evaluation")
+        migration_health, _ = check_migrations(db, settings)
+        alerts = AlertService(db, settings).refresh(
+            database_ok=db_health.state == "HEALTHY",
+            migration_ok=bool(migration_health and migration_health.state == "HEALTHY"),
+        )
+        return {"records_processed": len(alerts), "active_alerts": len(alerts)}
+    finally:
+        db.close()
+
+
+async def scheduler_heartbeat_job(settings: Settings) -> dict:
+    db = SessionLocal()
+    try:
+        acquire_or_renew_lease(db, settings)
+        recovered = JobReliabilityService(db, settings, host_id=_host_id).recover_stale_jobs()
+        _startup_info["stale_recovered"] += recovered
+        return {"records_processed": recovered}
+    finally:
+        db.close()
+
+
+# Handler registry used both by APScheduler and by retry recovery after restarts.
+JOB_HANDLERS: dict[str, Any] = {
+    "collect_news": collect_job,
+    "evaluate_outcomes": evaluate_job,
+    "refresh_prices": price_job,
+    "retry_due_jobs": retry_due_job,
+    "expire_worker_leases": expire_worker_leases_job,
+    "evaluate_alerts": evaluate_alerts_job,
+    "scheduler_heartbeat": scheduler_heartbeat_job,
+}
+
+JOB_INTERVALS: dict[str, tuple[str, int]] = {
+    "collect_news": ("minutes", 30),
+    "evaluate_outcomes": ("minutes", 60),
+    "refresh_prices": ("minutes", 1440),
+    "retry_due_jobs": ("minutes", 1),
+    "expire_worker_leases": ("minutes", 2),
+    "evaluate_alerts": ("minutes", 5),
+    "scheduler_heartbeat": ("minutes", 1),
+}
+
+
+def acquire_or_renew_lease(db: Any, settings: Settings) -> bool:
+    """Return True if this host owns (or acquired) the singleton scheduler lease."""
+    now = utcnow()
+    expires = now + timedelta(seconds=settings.scheduler_lease_seconds)
+    row = db.get(SchedulerLease, "singleton")
+    if row is None:
+        db.add(SchedulerLease(
+            id="singleton", owner_host=_host_id,
+            acquired_at=now, heartbeat_at=now, lease_expires_at=expires,
+        ))
+        try:
+            db.commit()
+        except IntegrityError:
+            # Two cold-starting replicas may both observe no lease row. The
+            # unique singleton key elects one; the loser rereads and fails
+            # closed rather than crashing into duplicate scheduled work.
+            db.rollback()
+            winner = db.get(SchedulerLease, "singleton")
+            _startup_info["duplicate_rejected"] = True
+            return bool(winner and winner.owner_host == _host_id)
+        log_event(logger, 20, "Scheduler lease acquired", component="scheduler",
+                  status="success", host_id=_host_id)
+        return True
+    if row.owner_host == _host_id:
+        row.heartbeat_at = now
+        row.lease_expires_at = expires
+        db.commit()
+        return True
+    if _aware(row.lease_expires_at) and _aware(row.lease_expires_at) > now:
+        log_event(logger, 30, "Duplicate scheduler rejected (lease held by another host)",
+                  component="scheduler", status="skipped", host_id=_host_id, owner_host=row.owner_host)
+        _startup_info["duplicate_rejected"] = True
+        return False
+    # Conditional takeover is atomic: two processes that both observed the
+    # expired row cannot both become scheduler owners.
+    claimed = db.execute(
+        update(SchedulerLease)
+        .where(
+            SchedulerLease.id == "singleton",
+            SchedulerLease.lease_expires_at <= now,
+        )
+        .values(
+            owner_host=_host_id, acquired_at=now,
+            heartbeat_at=now, lease_expires_at=expires,
+        )
+    )
+    if claimed.rowcount == 1:
+        db.commit()
+        log_event(logger, 30, "Expired scheduler lease taken over", component="scheduler",
+                  status="success", host_id=_host_id)
+        return True
+    db.rollback()
+    winner = db.get(SchedulerLease, "singleton")
+    _startup_info["duplicate_rejected"] = True
+    log_event(logger, 30, "Scheduler lease takeover lost to another process",
+              component="scheduler", status="skipped", host_id=_host_id,
+              owner_host=winner.owner_host if winner else None)
+    winner_expires = _aware(winner.lease_expires_at) if winner else None
+    return bool(winner and winner.owner_host == _host_id and winner_expires and winner_expires > now)
+
+
+def _wrapped(job_name: str):
+    async def _run(settings: Settings):
+        db = SessionLocal()
+        try:
+            # Revalidate ownership before every task, not only at startup. If
+            # the heartbeat missed its renewal window, fail closed and let the
+            # current lease owner continue without duplicate scheduled work.
+            if not acquire_or_renew_lease(db, settings):
+                log_event(logger, 30, "Scheduled task skipped without scheduler lease",
+                          component="scheduler", job_name=job_name, status="skipped")
+                return None
+            reliability = JobReliabilityService(db, settings, host_id=_host_id)
+            job_id = f"{job_name}:{int(utcnow().timestamp())}"
+            result = await reliability.run_job(
+                job_name, lambda: JOB_HANDLERS[job_name](settings),
+                job_id=job_id, max_retries=3, timeout_seconds=settings.job_timeout_seconds,
+            )
+            stats = _job_stats.setdefault(job_name, {"runs": 0, "misfires": 0, "failures": 0})
+            stats["runs"] += 1
+            if result.execution.status in {"failed", "timeout"}:
+                stats["failures"] += 1
+            stats["last_status"] = result.execution.status
+            stats["last_run_at"] = utcnow().isoformat()
+            return result.outcome
+        finally:
+            db.close()
+    return _run
+
+
+def start_scheduler(settings: Settings):
+    global _scheduler
+    if _scheduler is not None:
+        return _scheduler
+    try:
+        from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_MISFIRE
+        from apscheduler.schedulers.asyncio import AsyncIOScheduler
+        from apscheduler.triggers.interval import IntervalTrigger
+    except ImportError:
+        logger.warning("APScheduler is not installed; scheduler disabled")
+        return None
+
+    with SessionLocal() as db:
+        if not acquire_or_renew_lease(db, settings):
+            return None
+        _startup_info["stale_recovered"] = JobReliabilityService(
+            db, settings, host_id=_host_id
+        ).recover_stale_jobs()
+
+    scheduler = AsyncIOScheduler(timezone="UTC")
+
+    def _on_event(event):
+        name = getattr(event, "job_id", "unknown")
+        stats = _job_stats.setdefault(name, {"runs": 0, "misfires": 0, "failures": 0})
+        if event.code == EVENT_JOB_MISFIRE:
+            stats["misfires"] += 1
+            log_event(logger, 30, "Scheduled job misfired", component="scheduler",
+                      job_name=name, status="misfire")
+        elif event.code == EVENT_JOB_ERROR:
+            stats["failures"] += 1
+            log_event(logger, 40, "Scheduled job raised an unhandled error", component="scheduler",
+                      job_name=name, status="failure", error=str(sanitize_error(event.exception)))
+
+    scheduler.add_listener(_on_event, EVENT_JOB_MISFIRE | EVENT_JOB_ERROR)
+
+    for name, (unit, interval) in JOB_INTERVALS.items():
+        if name == "collect_news":
+            interval = settings.ingestion_interval_minutes
+        elif name == "evaluate_outcomes":
+            interval = settings.evaluation_interval_minutes
+        elif name == "refresh_prices":
+            interval = settings.price_refresh_interval_minutes
+        scheduler.add_job(
+            _wrapped(name),
+            IntervalTrigger(**{unit: max(1, interval)}, timezone="UTC"),
+            id=name,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=300,
+            replace_existing=True,
+        )
+    scheduler.start()
+    _scheduler = scheduler
+    log_event(logger, 20, "Scheduler started", component="scheduler", status="success",
+              host_id=_host_id, jobs=len(scheduler.get_jobs()), timezone="UTC")
+    return scheduler
+
+
+def sanitize_error(exc: Exception | None) -> str:
+    from app.core.logging import sanitize_log_text
+
+    return sanitize_log_text(f"{type(exc).__name__}: {exc}" if exc else "")[:500]
+
+
+def stop_scheduler() -> None:
+    global _scheduler
+    if _scheduler is not None:
+        _scheduler.shutdown(wait=False)
+        _scheduler = None
+        log_event(logger, 20, "Scheduler stopped", component="scheduler", host_id=_host_id)
+
+
+def get_scheduler_status(db: Any, settings: Settings) -> dict[str, Any]:
+    """Observable scheduler state including DB lease and per-job outcomes."""
+    lease = db.get(SchedulerLease, "singleton")
+    now = utcnow()
+    lease_valid = bool(
+        lease and _aware(lease.lease_expires_at) and _aware(lease.lease_expires_at) > now
+    )
+    jobs = []
+    for name, (unit, default_interval) in JOB_INTERVALS.items():
+        interval = default_interval
+        if name == "collect_news":
+            interval = settings.ingestion_interval_minutes
+        elif name == "evaluate_outcomes":
+            interval = settings.evaluation_interval_minutes
+        elif name == "refresh_prices":
+            interval = settings.price_refresh_interval_minutes
+        stats = _job_stats.get(name, {})
+        latest = db.scalar(
+            select(JobExecution).where(JobExecution.job_name == name)
+            .order_by(JobExecution.started_at.desc()).limit(1)
+        )
+        jobs.append({
+            "name": name, "interval_minutes": interval, "timezone": "UTC",
+            "max_instances": 1, "coalesce": True, "misfire_grace_seconds": 300,
+            "misfires": stats.get("misfires", 0), "failures": stats.get("failures", 0),
+            "last_status": latest.status if latest else stats.get("last_status"),
+            "last_run_at": latest.started_at.isoformat() if latest else stats.get("last_run_at"),
+            "retry_count": latest.retry_count if latest else 0,
+        })
+    running = _scheduler is not None and _scheduler.running
+    return {
+        "enabled": settings.scheduler_enabled,
+        "running": running,
+        "host_id": _host_id,
+        "lease_owner": lease.owner_host if lease else None,
+        "lease_expires_at": lease.lease_expires_at.isoformat() if lease else None,
+        "lease_valid": lease_valid,
+        "duplicate_protection": lease_valid and running and lease.owner_host == _host_id if lease else False,
+        "stale_recovered": _startup_info["stale_recovered"],
+        "duplicate_rejected": _startup_info["duplicate_rejected"],
+        "timezone": "UTC",
+        "jobs": jobs,
+    }

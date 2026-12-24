@@ -1,0 +1,58 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-bg text-ink font-sans antialiased;
+    background-image: radial-gradient(1200px 600px at 15% -10%, rgba(79, 140, 255, 0.08), transparent 60%),
+      radial-gradient(900px 500px at 100% 0%, rgba(47, 214, 160, 0.05), transparent 55%);
+    background-attachment: fixed;
+  }
+  ::selection {
+    @apply bg-accent/40 text-white;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #24334f transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-thumb {
+    @apply rounded-full bg-line;
+  }
+  a {
+    @apply transition-colors;
+  }
+}
+
+@layer components {
+  .panel {
+    @apply rounded-xl border border-line bg-panel/90 shadow-panel;
+  }
+  .hairline {
+    @apply border-line;
+  }
+  .mono {
+    @apply font-mono tabular-nums;
+  }
+  .focus-ring {
+    @apply outline-none focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:ring-offset-2 focus-visible:ring-offset-bg;
+  }
+  .prose-muted {
+    @apply text-sm leading-6 text-muted;
+  }
+  .grid-bg {
+    @apply bg-grid-faint bg-grid;
+  }
+}

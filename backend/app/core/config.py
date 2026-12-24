@@ -1,0 +1,208 @@
+"""Application settings loaded from environment variables / .env."""
+
+from __future__ import annotations
+
+import secrets
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, PrivateAttr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=str(BACKEND_DIR / ".env"),
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # Core
+    app_name: str = "MarketPulse AI"
+    environment: Literal["development", "test", "production"] = "development"
+    log_level: str = "INFO"
+    api_prefix: str = "/api"
+
+    # Database
+    database_url: str = f"sqlite:///{(BACKEND_DIR / 'marketpulse.db').as_posix()}"
+    echo_sql: bool = False
+    db_pool_size: int = 5
+    db_max_overflow: int = 10
+    db_pool_timeout: int = 30
+    db_pool_recycle: int = 1800
+    db_connect_timeout: int = 10
+    db_statement_timeout_ms: int | None = None
+
+    # Logging
+    log_format: Literal["text", "json"] = "text"
+
+    # Optional infrastructure
+    redis_url: str | None = None
+
+    # Security - legacy single-user credentials (still supported)
+    api_key: str = ""
+    experiment_token: str = ""
+    # Kept at the historical default so existing hashed Colab worker tokens
+    # remain valid after upgrade. Override with TOKEN_HASH_PEPPER for new
+    # deployments (rotating it invalidates all previously stored token hashes).
+    token_hash_pepper: str = "marketpulse-token-v1"
+
+    # Security - multi-user authentication
+    # Required in production. In development/test an ephemeral random key is
+    # generated per process so tokens do not survive restarts.
+    auth_secret_key: str = ""
+    auth_issuer: str = "marketpulse-ai"
+    auth_audience: str = "marketpulse-ai-api"
+    access_token_ttl_seconds: int = 900
+    refresh_token_ttl_seconds: int = 604800
+    registration_enabled: bool = False
+    auth_require_activation: bool = False
+    password_reset_enabled: bool = False
+    password_min_length: int = 12
+    password_max_length: int = 128
+    bcrypt_rounds: int = 12
+    cookie_auth_enabled: bool = True
+    auth_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    auth_cookie_secure: bool | None = None  # defaults to is_production
+    auth_cookie_domain: str | None = None
+    trusted_hosts: str = "localhost,127.0.0.1,testserver"
+    trust_proxy_headers: bool = False
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    max_request_body_bytes: int = 1_000_000
+    security_headers_enabled: bool = True
+    hsts_max_age_seconds: int = 31536000
+
+    # Rate limiting
+    rate_limit_enabled: bool = True
+    rate_limit_per_minute: int = 240
+    rate_limit_auth_per_minute: int = 10
+    rate_limit_recovery_per_hour: int = 5
+    rate_limit_research_per_minute: int = 20
+
+    # Data providers
+    sec_user_agent: str = "MarketPulseAI contact@example.com"
+    enable_gdelt: bool = True
+    enable_rss: bool = True
+    enable_sec_edgar: bool = True
+    enable_fred: bool = False
+    enable_yahoo_prices: bool = False
+    finnhub_api_key: str = ""
+    alpha_vantage_api_key: str = ""
+    fred_api_key: str = ""
+    x_bearer_token: str = ""
+    reddit_client_id: str = ""
+    reddit_client_secret: str = ""
+    reddit_user_agent: str = "MarketPulseAI/1.0"
+    http_timeout_seconds: float = 20.0
+
+    # AI
+    finbert_model_name: str = "ProsusAI/finbert"
+    qwen_model_name: str = "Qwen/Qwen2.5-1.5B-Instruct"
+    enable_transformers: bool = False
+    model_cache_dir: str = str(BACKEND_DIR / ".model_cache")
+
+    # Notifications
+    fcm_enabled: bool = False
+    fcm_service_account_json: str = ""
+    fcm_project_id: str = ""
+
+    # Behaviour
+    demo_mode: bool = False
+    scheduler_enabled: bool = False
+    ingestion_interval_minutes: int = 30
+    evaluation_interval_minutes: int = 60
+    price_refresh_interval_minutes: int = 1440
+    price_stale_after_days: int = 4
+    price_jump_suspect_threshold: float = 0.35
+    prediction_expiry_days: int = 90
+    evaluation_min_samples: int = 10
+    outcome_max_session_shift: int = 3
+    auto_seed_on_startup: bool = False
+
+    # Reliability / alerting
+    job_retry_base_seconds: int = 30
+    job_retry_max_seconds: int = 900
+    job_stale_after_seconds: int = 1800
+    job_timeout_seconds: int = 600
+    scheduler_lease_seconds: int = 300
+    colab_max_attempts: int = 3
+    alert_repeated_failures: int = 3
+    alert_rate_limits: int = 2
+    alert_failed_jobs: int = 5
+    alert_expired_leases: int = 1
+    alert_stale_data_hours: int = 48
+    alert_webhook_enabled: bool = False
+    alert_webhook_url: str = ""
+    alert_webhook_timeout_seconds: float = 5.0
+
+    _ephemeral_secret: str = PrivateAttr(default="")
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        origins = [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        if self.is_production:
+            return [origin for origin in origins if origin != "*"]
+        return origins
+
+    @property
+    def trusted_host_list(self) -> list[str]:
+        return [host.strip() for host in self.trusted_hosts.split(",") if host.strip()]
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment == "production"
+
+    @property
+    def is_postgres(self) -> bool:
+        return self.database_url.startswith("postgresql")
+
+    @property
+    def auth_required(self) -> bool:
+        """Whether interactive users must authenticate (legacy API key or accounts)."""
+        return self.is_production or bool(self.api_key) or self.registration_enabled or bool(self.auth_secret_key_set)
+
+    @property
+    def auth_secret_key_set(self) -> bool:
+        return bool(self.auth_secret_key)
+
+    @property
+    def effective_auth_secret_key(self) -> str:
+        if self.auth_secret_key:
+            return self.auth_secret_key
+        if self.is_production:
+            raise RuntimeError("AUTH_SECRET_KEY must be configured in production")
+        if not self._ephemeral_secret:
+            # Per-process ephemeral key: development tokens cannot be forged
+            # across restarts and no secret is hardcoded in source.
+            object.__setattr__(self, "_ephemeral_secret", secrets.token_urlsafe(48))
+        return self._ephemeral_secret
+
+    @property
+    def auth_cookie_secure_effective(self) -> bool:
+        return self.auth_cookie_secure if self.auth_cookie_secure is not None else self.is_production
+
+    @property
+    def auth_optional_in_dev(self) -> bool:
+        return self.environment != "production" and not self.api_key
+
+    def provider_flags(self) -> dict[str, bool]:
+        return {
+            "gdelt": self.enable_gdelt,
+            "rss": self.enable_rss,
+            "sec_edgar": self.enable_sec_edgar,
+            "fred": self.enable_fred,
+            "yahoo_prices": self.enable_yahoo_prices,
+            "finnhub": bool(self.finnhub_api_key),
+            "alpha_vantage": bool(self.alpha_vantage_api_key),
+            "x": bool(self.x_bearer_token),
+            "reddit": bool(self.reddit_client_id and self.reddit_client_secret),
+        }
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
