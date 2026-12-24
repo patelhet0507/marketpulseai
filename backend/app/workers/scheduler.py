@@ -21,7 +21,7 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.logging import get_logger, log_event
 from app.db.base import utcnow
 from app.db.session import SessionLocal
@@ -370,7 +370,8 @@ def acquire_or_renew_lease(db: Any, settings: Settings) -> bool:
 
 
 def _wrapped(job_name: str):
-    async def _run(settings: Settings):
+    async def _run(settings: Settings | None = None):
+        settings = settings or get_settings()
         db = SessionLocal()
         try:
             # Revalidate ownership before every task, not only at startup. If
@@ -403,26 +404,37 @@ def start_scheduler(settings: Settings):
     if _scheduler is not None:
         return _scheduler
     try:
-        from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_MISFIRE
+        from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_MISSED
         from apscheduler.schedulers.asyncio import AsyncIOScheduler
         from apscheduler.triggers.interval import IntervalTrigger
-    except ImportError:
-        logger.warning("APScheduler is not installed; scheduler disabled")
+    except ImportError as exc:
+        logger.warning(
+            "APScheduler import failed (%s: %s); scheduler disabled",
+            type(exc).__name__, sanitize_error(exc),
+        )
         return None
 
     with SessionLocal() as db:
-        if not acquire_or_renew_lease(db, settings):
-            return None
-        _startup_info["stale_recovered"] = JobReliabilityService(
-            db, settings, host_id=_host_id
-        ).recover_stale_jobs()
+        if acquire_or_renew_lease(db, settings):
+            _startup_info["stale_recovered"] = JobReliabilityService(
+                db, settings, host_id=_host_id
+            ).recover_stale_jobs()
+        else:
+            # Do not give up permanently over a startup lease race (e.g. the
+            # previous deploy still holding the lease during rollout): every
+            # wrapped job revalidates the lease before running, and the
+            # heartbeat job takes over atomically once the lease expires.
+            logger.warning(
+                "Scheduler lease held by another host at startup; starting anyway "
+                "(jobs self-guard, heartbeat will take over after expiry)"
+            )
 
     scheduler = AsyncIOScheduler(timezone="UTC")
 
     def _on_event(event):
         name = getattr(event, "job_id", "unknown")
         stats = _job_stats.setdefault(name, {"runs": 0, "misfires": 0, "failures": 0})
-        if event.code == EVENT_JOB_MISFIRE:
+        if event.code == EVENT_JOB_MISSED:
             stats["misfires"] += 1
             log_event(logger, 30, "Scheduled job misfired", component="scheduler",
                       job_name=name, status="misfire")
@@ -431,7 +443,7 @@ def start_scheduler(settings: Settings):
             log_event(logger, 40, "Scheduled job raised an unhandled error", component="scheduler",
                       job_name=name, status="failure", error=str(sanitize_error(event.exception)))
 
-    scheduler.add_listener(_on_event, EVENT_JOB_MISFIRE | EVENT_JOB_ERROR)
+    scheduler.add_listener(_on_event, EVENT_JOB_MISSED | EVENT_JOB_ERROR)
 
     for name, (unit, interval) in JOB_INTERVALS.items():
         if name == "collect_news":
@@ -449,6 +461,7 @@ def start_scheduler(settings: Settings):
         scheduler.add_job(
             _wrapped(name),
             IntervalTrigger(**{unit: max(1, interval)}, timezone="UTC"),
+            args=[settings],
             id=name,
             max_instances=1,
             coalesce=True,
