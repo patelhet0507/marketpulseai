@@ -31,12 +31,16 @@ NAMING = {
 
 def upgrade() -> None:
     # Ensure a legacy owner exists without overwriting real accounts.
+    # Boolean literals must match the dialect: Postgres rejects integer 1/0
+    # for BOOLEAN columns, while SQLite accepts (and stores) integer 1.
+    bind = op.get_bind()
+    true_val = "TRUE" if bind.dialect.name == "postgresql" else "1"
     op.execute(
         sa.text(
             "INSERT INTO users (id, email, password_hash, display_name, role, is_active, is_verified, "
             "token_version, failed_login_count, created_at, updated_at) "
             "SELECT :id, 'owner@marketpulse.local', '!bootstrap-owner-password-disabled', "
-            "'Owner', 'OWNER', 1, 1, 0, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP "
+            f"'Owner', 'OWNER', {true_val}, {true_val}, 0, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP "
             "WHERE NOT EXISTS (SELECT 1 FROM users)"
         ).bindparams(id=OWNER_ID)
     )
