@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
@@ -16,7 +16,7 @@ from app.core.errors import (
     ConnectorRateLimited,
     ConnectorTimeout,
 )
-from app.models.sources import Source
+from app.models.sources import Source, SourceRun
 from app.services.ingestion import IngestionService
 from app.services.provider_health import build_connector_health, status_for
 
@@ -181,3 +181,71 @@ async def test_health_summary_reflects_outcomes(seeded_db):
     assert health.last_http_status == 429
     assert health.availability == "AVAILABLE"
     assert summary.rate_limited_connectors >= 1
+
+
+def _bare_source(**overrides) -> Source:
+    defaults = dict(key="feed-x", name="Feed X", category="news", connector="rss", enabled=True)
+    defaults.update(overrides)
+    return Source(**defaults)
+
+
+def _bare_run(started_at: datetime, *, received: int, duplicates: int = 0, http_status: int = 200) -> SourceRun:
+    return SourceRun(
+        source_id="src-x",
+        started_at=started_at,
+        finished_at=started_at,
+        status="empty",
+        outcome="EMPTY",
+        http_status=http_status,
+        documents_found=received,
+        documents_ingested=0,
+        duplicates=duplicates,
+        invalid=0,
+        errors=0,
+        records_received=received,
+    )
+
+
+def test_empty_outcome_with_recent_200_poll_receiving_records_is_healthy():
+    now = datetime.now(timezone.utc)
+    recent = now - timedelta(hours=1)
+    source = _bare_source(
+        last_outcome="EMPTY", last_http_status=200, last_attempt_at=recent,
+        last_success_at=None, consecutive_failures=0,
+    )
+    runs = [_bare_run(recent, received=40, duplicates=35)]
+    assert status_for(source, "AVAILABLE", runs, now) == "healthy"
+
+
+def test_no_new_data_with_recent_200_poll_is_healthy():
+    now = datetime.now(timezone.utc)
+    recent = now - timedelta(minutes=30)
+    source = _bare_source(
+        last_outcome="NO_NEW_DATA", last_http_status=200, last_attempt_at=recent,
+        last_success_at=None, consecutive_failures=0,
+    )
+    runs = [_bare_run(recent, received=15, duplicates=15)]
+    assert status_for(source, "AVAILABLE", runs, now) == "healthy"
+
+
+def test_empty_outcome_without_received_records_stays_degraded():
+    now = datetime.now(timezone.utc)
+    recent = now - timedelta(hours=1)
+    source = _bare_source(
+        last_outcome="EMPTY", last_http_status=200, last_attempt_at=recent,
+        last_success_at=None, consecutive_failures=0,
+    )
+    assert status_for(source, "AVAILABLE", [_bare_run(recent, received=0)], now) == "degraded"
+    # Non-200 recent polls stay degraded even if records arrived.
+    failing = _bare_source(
+        last_outcome="EMPTY", last_http_status=500, last_attempt_at=recent,
+        last_success_at=None, consecutive_failures=0,
+    )
+    assert status_for(failing, "AVAILABLE", [_bare_run(recent, received=10, http_status=500)], now) == "degraded"
+    # Old polls (outside the stale window) stay degraded.
+    old = now - timedelta(hours=48)
+    stale_source = _bare_source(
+        last_outcome="EMPTY", last_http_status=200, last_attempt_at=old,
+        last_success_at=None, consecutive_failures=0,
+    )
+    assert status_for(stale_source, "AVAILABLE", [_bare_run(old, received=10)], now) == "degraded"

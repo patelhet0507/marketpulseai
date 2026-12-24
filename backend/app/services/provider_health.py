@@ -8,8 +8,10 @@ Availability (configuration) is derived separately from recent outcomes:
 - DISABLED: source disabled by the operator.
 
 Health status (runtime) is derived from stored runs, outcomes, backoff and
-freshness. A provider that responds HTTP 200 with no usable records is never
-reported as healthy.
+freshness. A recent HTTP 200 poll that actually received records counts as
+healthy even when every record was a duplicate/outside the window (outcome
+EMPTY/NO_NEW_DATA) — low-frequency feeds behave that way most polls. A 200
+poll that received nothing at all remains degraded.
 """
 
 from __future__ import annotations
@@ -93,6 +95,22 @@ def status_for(
     if last_success is not None and now - last_success > STALE_AFTER:
         return "stale"
     if outcome in {"EMPTY", "NO_NEW_DATA"}:
+        last_attempt = _aware(source.last_attempt_at)
+        recent_runs = [
+            run for run in runs
+            if _aware(run.started_at) is not None and now - _aware(run.started_at) <= STALE_AFTER  # type: ignore[operator]
+        ]
+        received_recently = any(
+            (run.records_received or 0) > 0 or (run.duplicates or 0) > 0 for run in recent_runs
+        )
+        got_200_recently = source.last_http_status == 200 or any(run.http_status == 200 for run in recent_runs)
+        if (
+            got_200_recently
+            and last_attempt is not None
+            and now - last_attempt <= STALE_AFTER
+            and received_recently
+        ):
+            return "healthy"
         return "degraded"
     if last_success is None:
         return "degraded"

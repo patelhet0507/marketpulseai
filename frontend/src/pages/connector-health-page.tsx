@@ -99,7 +99,7 @@ export default function ConnectorHealthPage() {
 
       <Section
         title="Provider status"
-        description="availability = configuration; status = runtime outcome. A 200 response with zero records is EMPTY, not healthy."
+        description="availability = configuration; status = runtime outcome. Recent 200 polls that received records count as healthy even when all were duplicates (EMPTY); zero-response polls stay degraded."
         action={
           <SegmentedTabs
             value={statusFilter}
