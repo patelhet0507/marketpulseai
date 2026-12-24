@@ -30,7 +30,7 @@ from app.services.health import (
 router = APIRouter(tags=["health"])
 
 
-@router.get("/health", response_model=HealthStatus)
+@router.api_route("/health", methods=["GET", "HEAD"], response_model=HealthStatus)
 def health(db: DbSession, settings: SettingsDep):
     """Legacy dashboard health: derived from aggregated component state."""
     ops = build_operations_health(db, settings)
@@ -46,13 +46,13 @@ def health(db: DbSession, settings: SettingsDep):
     )
 
 
-@router.get("/health/live")
+@router.api_route("/health/live", methods=["GET", "HEAD"])
 def health_live():
     """Liveness: process is accepting requests (no dependency checks)."""
     return {"status": "live"}
 
 
-@router.get("/health/ready")
+@router.api_route("/health/ready", methods=["GET", "HEAD"])
 def health_ready(db: DbSession, settings: SettingsDep):
     """Readiness: database reachable and Alembic migrations applied."""
     component, _ = check_database(db, settings)

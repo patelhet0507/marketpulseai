@@ -111,8 +111,7 @@ def create_app() -> FastAPI:
     register_exception_handlers(app)
     app.include_router(api_router, prefix=settings.api_prefix)
 
-    @app.get("/", tags=["meta"])
-    def root():
+    def _root_payload() -> dict:
         return {
             "app": settings.app_name,
             "version": __version__,
@@ -126,6 +125,20 @@ def create_app() -> FastAPI:
                 if getattr(app.state, "rate_limit_service", None) else "disabled",
             },
         }
+
+    # GET+HEAD on "/" and on the API base itself: uptime monitors commonly
+    # probe with HEAD (and bare /api), which must not 405/404.
+    @app.api_route("/", methods=["GET", "HEAD"], tags=["meta"])
+    def root():
+        return _root_payload()
+
+    @app.api_route(settings.api_prefix, methods=["GET", "HEAD"], tags=["meta"])
+    def api_root():
+        return _root_payload()
+
+    @app.api_route(settings.api_prefix + "/", methods=["GET", "HEAD"], tags=["meta"], include_in_schema=False)
+    def api_root_slash():
+        return _root_payload()
 
     return app
 
