@@ -1,0 +1,20 @@
+name: checkout-probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Network and manual clone probe
+        run: |
+          set -x
+          curl -fsSL -o /dev/null -w "github.com HTTP %{http_code} in %{time_total}s\n" https://github.com || echo "curl github failed rc=$?"
+          git clone --depth 1 https://github.com/patelhet0507/marketpulseai.git src
+          cd src && git rev-parse HEAD && ls | head
