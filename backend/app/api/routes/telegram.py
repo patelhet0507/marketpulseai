@@ -278,24 +278,62 @@ async def telegram_group_invite(
     request: Request,
     ctx: AuthContext = Depends(require_api_key),
 ):
-    """Create a fresh single-use join-request invite for a VERIFIED user."""
+    """Create a fresh single-use join-request invite and EMAIL it.
+
+    The link is never returned in the API response. It is emailed only to
+    the authenticated user's registered MarketPulseAI email address.
+    Any previous pending invitation is invalidated/revoked first.
+    """
+    from app.models.user import User
+    from app.services.email import send_group_invite_email
+
     user_id = _owner(ctx)
     identity = get_identity_for_user(db, user_id)
     if identity is None:
         raise HTTPException(status_code=403, detail="Verify your Telegram identity first (generate a code and send it to the bot).")
     if not (settings.telegram_group_chat_id or "").strip():
         raise HTTPException(status_code=503, detail="Central Telegram group is not configured on the server yet.")
+    account = db.get(User, user_id)
+    email_to = (account.email or "").strip() if account is not None else ""
+    if not email_to:
+        raise HTTPException(status_code=400, detail="A registered email address is required to receive the one-time group invitation.")
+
     try:
         link = await create_group_invitation(db, settings, identity)
     except TelegramError as exc:
         raise HTTPException(status_code=502, detail=f"Telegram API error: {sanitize_log_text(exc)[:300]}") from exc
+    if not link:
+        raise HTTPException(status_code=502, detail="Telegram did not return an invitation link. Check group/bot permissions and try again.")
+
+    sent = False
+    try:
+        sent = send_group_invite_email(settings, to=email_to, invite_link=link, expires_minutes=10)
+    except Exception:
+        sent = False
+    if not sent:
+        # Revoke unsent link so it cannot linger outside email delivery.
+        try:
+            group_id = (settings.telegram_group_chat_id or "").strip()
+            if group_id:
+                await get_telegram_client(settings).revoke_chat_invite_link(group_id, link)
+        except Exception:
+            pass
+        membership = get_membership_for_user(db, user_id)
+        if membership is not None and membership.invite_link == link:
+            membership.invite_link = None
+            membership.status = "revoked"
+            db.flush()
+        db.commit()
+        raise HTTPException(status_code=502, detail="Invitation was created but the email could not be delivered. Check SMTP configuration and request a fresh invitation.")
+
     membership = get_membership_for_user(db, user_id)
-    _audit(db, request, ctx, "telegram.group_invite.create")
+    _audit(db, request, ctx, "telegram.group_invite.emailed", {"expires_at": str(membership.invite_expires_at) if membership and membership.invite_expires_at else None})
     db.commit()
+    logger.info("telegram.invite_emailed user_id=%s", sanitize_log_text(user_id))
     return {
-        "invite_link": link,
+        "delivered": "email",
         "expires_at": membership.invite_expires_at if membership is not None else None,
-        "note": "Single-use join-request link. Only your verified Telegram identity will be approved.",
+        "note": "A one-time private invitation link (expires in 10 minutes) was sent to your registered email address. Open it with your verified Telegram account. Do not forward it.",
     }
 
 

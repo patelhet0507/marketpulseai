@@ -82,6 +82,16 @@ def provider_configuration(settings: Settings) -> dict[str, dict]:
             "reason": "Yahoo price access is enabled (unofficial, delayed)." if settings.enable_yahoo_prices else "ENABLE_YAHOO_PRICES is false (unofficial delayed endpoint disabled by default).",
             "required_env": "ENABLE_YAHOO_PRICES",
         },
+        "angelone": {
+            "configured": bool(settings.angelone_api_key and settings.angelone_client_code and settings.angelone_pin and settings.angelone_totp_secret),
+            "reason": (
+                "Angel One SmartAPI credentials configured."
+                if (settings.angelone_api_key and settings.angelone_client_code and settings.angelone_pin and settings.angelone_totp_secret)
+                else "Angel One is not configured (set ANGELONE_API_KEY, ANGELONE_CLIENT_CODE, ANGELONE_PIN, ANGELONE_TOTP_SECRET)."
+            ),
+            "required_env": "ANGELONE_API_KEY, ANGELONE_CLIENT_CODE, ANGELONE_PIN, ANGELONE_TOTP_SECRET",
+            "documentation": "docs/ANGELONE_INTEGRATION.md",
+        },
         "fcm": {
             "configured": bool(settings.fcm_enabled and settings.fcm_service_account_json),
             "reason": "FCM configured." if settings.fcm_enabled and settings.fcm_service_account_json else "FCM_ENABLED/FCM_SERVICE_ACCOUNT_JSON not configured (push disabled).",

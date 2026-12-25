@@ -7,8 +7,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, PrivateAttr
+from pydantic import Field, PrivateAttr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine.url import make_url
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 
@@ -29,6 +30,33 @@ class Settings(BaseSettings):
 
     # Database
     database_url: str = f"sqlite:///{(BACKEND_DIR / 'marketpulse.db').as_posix()}"
+
+    @field_validator("database_url")
+    @classmethod
+    def _normalize_postgres_drivername(cls, v: str) -> str:
+        """Normalize database URL drivername so SQLAlchemy 2.x can load it.
+
+        Render/Neon often inject DATABASE_URL as ``postgres://`` or
+        ``postgres+psycopg://``. SQLAlchemy 2.x registers the PostgreSQL
+        dialect as ``postgresql`` (not ``postgres``), so
+        ``postgres+psycopg`` fails with ``NoSuchModuleError`` at Alembic
+        startup. Normalize to ``postgresql+psycopg`` here so both Alembic
+        and the application engine can load the psycopg v3 dialect.
+        """
+        try:
+            parsed = make_url(v)
+        except Exception:
+            return v
+        drivername = parsed.drivername
+        # SQLAlchemy 2.x registers the PostgreSQL dialect as "postgresql"
+        # (not "postgres"), so "postgres://", "postgres+psycopg://", and
+        # "postgresql://" (no driver) fail to load a driver plugin.
+        # Normalize all of them to "postgresql+psycopg".
+        # "postgresql+psycopg" and "postgresql+psycopg2" are left as-is.
+        if drivername in ("postgres", "postgres+psycopg", "postgresql"):
+            return str(parsed.set(drivername="postgresql+psycopg"))
+        return v
+
     echo_sql: bool = False
     db_pool_size: int = 3
     db_max_overflow: int = 2
@@ -119,6 +147,20 @@ class Settings(BaseSettings):
     reddit_client_id: str = ""
     reddit_client_secret: str = ""
     reddit_user_agent: str = "MarketPulseAI/1.0"
+    # Angel One SmartAPI (Indian market primary). All secrets backend-only.
+    angelone_api_key: str = ""
+    angelone_client_code: str = ""
+    angelone_pin: str = ""
+    angelone_totp_secret: str = ""
+    angelone_enabled: bool = True
+    angelone_historical_enabled: bool = True
+    angelone_stream_enabled: bool = False
+    angelone_preferred_exchange: str = "NSE"
+    angelone_default_mode: str = "QUOTE"  # LTP|QUOTE|SNAP_QUOTE
+    angelone_token_refresh_margin_seconds: int = 300
+    angelone_rate_limit_per_second: float = 1.0
+    angelone_ws_heartbeat_seconds: int = 10
+    angelone_ws_reconnect_max_seconds: int = 120
     http_timeout_seconds: float = 20.0
 
     # AI

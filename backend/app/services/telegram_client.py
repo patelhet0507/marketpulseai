@@ -145,6 +145,10 @@ class HttpxTelegramClient:
         result = await self._call("createChatInviteLink", payload)
         return result if isinstance(result, dict) else {}
 
+    async def revoke_chat_invite_link(self, chat_id: str, invite_link: str) -> bool:
+        await self._call("revokeChatInviteLink", {"chat_id": chat_id, "invite_link": invite_link})
+        return True
+
     async def approve_chat_join_request(self, chat_id: str, user_id: str | int) -> bool:
         await self._call("approveChatJoinRequest", {"chat_id": chat_id, "user_id": user_id})
         return True

@@ -181,9 +181,103 @@ class RestrictedExchangePriceProvider(PriceProvider):
         )
 
 
+class AngelOnePriceProvider(PriceProvider):
+    """Angel One SmartAPI (authorized, backend-only credentials).
+
+    Used as primary for NSE/BSE. Real-time quotes are available via
+    SmartAPI market APIs/WS (when configured); historical candles via
+    getCandleData. This adapter exposes candles through the common
+    PriceProvider interface.
+    """
+
+    key = "angelone"
+    display_name = "Angel One SmartAPI (authorized)"
+    capabilities = PriceProviderCapabilities(
+        realtime=True,
+        delayed=False,
+        historical=True,
+        corporate_actions=False,
+        restricted=False,
+        access_type="authorized_api_key",
+        licensing_note="Requires Angel One SmartAPI credentials and TOTP; use per SmartAPI terms.",
+        rate_limit_per_minute=60,
+        rate_limit_note="SmartAPI enforces request limits; use conservative polling and backoff.",
+        freshness_note="Live when WS/quote is active; otherwise latest fetched candle/quote is labeled by timestamp.",
+        supported_exchanges=["NSE", "BSE"],
+        supported_asset_types=["equity", "index", "etf"],
+        notes="Primary Indian market provider. Credentials stay backend-only; never log secrets/tokens.",
+    )
+
+    def __init__(self) -> None:
+        self.settings = get_settings()
+
+    async def fetch_ohlcv(
+        self,
+        symbol: str,
+        *,
+        interval: str = "1d",
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> list[PricePoint]:
+        if not self.settings.angelone_enabled:
+            raise ConnectorUnavailable("Angel One provider is disabled (ANGELONE_ENABLED=false)")
+        from app.services.angelone import AngelOneError, get_angelone_client, normalize_interval
+
+        # symbol format: angelone:{EXCHANGE}:{TOKEN}:{TRADINGSYMBOL}
+        parts = (symbol or "").split(":", 3)
+        if len(parts) != 4 or parts[0] != "angelone":
+            raise ConnectorUnavailable(
+                "Angel One symbol mapping missing. Set instrument provider_symbols.angelone_token/symbol or refresh instrument master."
+            )
+        _, exchange, token, tradingsymbol = parts
+        client = get_angelone_client(self.settings)
+        now = datetime.now(timezone.utc)
+        start_dt = start or (now - timedelta(days=365))
+        end_dt = end or now
+        try:
+            interval_name = normalize_interval(interval)
+        except AngelOneError as exc:
+            raise ConnectorUnavailable(str(exc)) from exc
+        # chunk by supported window
+        from app.services.angelone import interval_max_days
+
+        max_days = interval_max_days(interval)
+        cursor = start_dt
+        rows: list[dict] = []
+        while cursor < end_dt:
+            chunk_end = min(end_dt, cursor + timedelta(days=max_days))
+            try:
+                chunk = await client.get_candles(exchange=exchange, symboltoken=token, interval=interval_name, from_dt=cursor, to_dt=chunk_end)
+            except Exception as exc:
+                raise ConnectorError(f"Angel One candle fetch failed: {exc}") from exc
+            rows.extend(chunk)
+            cursor = chunk_end + timedelta(minutes=1)
+            if cursor < end_dt:
+                # conservative pacing
+                await __import__("asyncio").sleep(max(0.0, 1.0 / max(0.1, self.settings.angelone_rate_limit_per_second)))
+        # dedupe/sort
+        seen: set[str] = set()
+        points: list[PricePoint] = []
+        for row in sorted(rows, key=lambda r: r["timestamp"]):
+            ts = row["timestamp"]
+            key = ts.isoformat()
+            if key in seen:
+                continue
+            seen.add(key)
+            points.append(PricePoint(timestamp=ts, open=row["open"], high=row["high"], low=row["low"], close=row["close"], adj_close=None, volume=row.get("volume")))
+        return points
+
+    async def latest_quote(self, *, exchange: str, token: str, tradingsymbol: str) -> dict:
+        from app.services.angelone import get_angelone_client
+
+        client = get_angelone_client(self.settings)
+        return await client.get_quote(exchange=exchange, symboltoken=token, tradingsymbol=tradingsymbol, mode="FULL")
+
+
 PRICE_PROVIDERS: dict[str, type[PriceProvider]] = {
     "yahoo": YahooFinancePriceProvider,
     "india_exchange_prices": RestrictedExchangePriceProvider,
+    "angelone": AngelOnePriceProvider,
 }
 
 

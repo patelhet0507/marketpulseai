@@ -224,7 +224,7 @@ def get_bot_client_for_user(db: Session, settings: Settings, user_id: str | None
 
 VERIFICATION_TTL_MINUTES = 5
 VERIFICATION_RATE_LIMIT_PER_MINUTE = 3
-INVITE_TTL_MINUTES = 15
+INVITE_TTL_MINUTES = 10
 
 
 class TelegramVerificationError(TelegramLinkError):
@@ -367,19 +367,49 @@ def get_membership_for_user(db: Session, user_id: str) -> TelegramMembership | N
     return db.scalar(select(TelegramMembership).where(TelegramMembership.user_id == user_id))
 
 
+async def expire_membership_invite_if_needed(db: Session, settings: Settings, membership: TelegramMembership | None, client=None) -> None:
+    """Mark an expired pending invitation as expired and revoke the link."""
+    if membership is None or membership.status != "invited":
+        return
+    if membership.invite_expires_at is None or _aware(membership.invite_expires_at) > utcnow():
+        return
+    link = membership.invite_link
+    group_id = (settings.telegram_group_chat_id or "").strip()
+    membership.status = "expired"
+    membership.invite_link = None
+    db.flush()
+    if link and group_id:
+        try:
+            from app.services.telegram_client import HttpxTelegramClient
+            c = client or HttpxTelegramClient(settings)
+            await c.revoke_chat_invite_link(group_id, link)
+        except Exception:
+            pass
+    logger.info("telegram.invite_expired user_id=%s", sanitize_log_text(membership.user_id))
+
+
 async def create_group_invitation(db: Session, settings: Settings, identity: TelegramIdentity, client=None) -> str | None:
     """Create a restricted join-request invite for a verified identity.
 
-    Returns the invite link (delivered to the user via DM by the caller).
-    Raises TelegramError if the group/bot cannot create it.
+    One pending invitation per membership: any previous unconsumed link is
+    revoked first. Returns the link (delivered to the account's email by
+    the caller - never via DM/API response). Raises TelegramError if the
+    group/bot cannot create it.
     """
     from app.services.telegram_client import HttpxTelegramClient
 
     group_id = (settings.telegram_group_chat_id or "").strip()
     if not group_id:
         return None
-    expires_at = utcnow() + timedelta(minutes=INVITE_TTL_MINUTES)
     client = client or HttpxTelegramClient(settings)
+    membership = get_membership_for_user(db, identity.user_id)
+    if membership is not None and membership.invite_link and membership.status in ("invited", "join_requested", "declined", "expired"):
+        try:
+            await client.revoke_chat_invite_link(group_id, membership.invite_link)
+            logger.info("telegram.invite_revoked_previous user_id=%s", sanitize_log_text(identity.user_id))
+        except Exception:
+            pass  # best effort: the new link still supersedes via expiry/status
+    expires_at = utcnow() + timedelta(minutes=INVITE_TTL_MINUTES)
     link = await client.create_chat_invite_link(
         group_id,
         expire_date=int(expires_at.timestamp()),
@@ -387,16 +417,17 @@ async def create_group_invitation(db: Session, settings: Settings, identity: Tel
         creates_join_request=True,
         name=f"verify-{identity.user_id[:8]}",
     )
-    membership = get_membership_for_user(db, identity.user_id)
+    invite_link = str(link.get("invite_link") or "") or None
     if membership is None:
         membership = TelegramMembership(user_id=identity.user_id, group_chat_id=group_id)
         db.add(membership)
     membership.telegram_user_id = identity.telegram_user_id
     membership.group_chat_id = group_id
     membership.status = "invited"
+    membership.invite_link = invite_link
     membership.invite_expires_at = expires_at
     db.flush()
-    return str(link.get("invite_link") or "") or None
+    return invite_link
 
 
 # --------------------------------------------------------------------------- #

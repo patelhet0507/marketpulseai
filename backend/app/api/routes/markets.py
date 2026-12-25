@@ -176,6 +176,16 @@ def market_coverage(db: DbSession, settings: SettingsDep):
             state = "FAILED_LAST_ATTEMPT"
         elif key == "yahoo":
             state = "OPT_IN_ENABLED_NOT_PROBED" if settings.enable_yahoo_prices else "DISABLED"
+        elif key == "angelone":
+            configured = bool(settings.angelone_api_key and settings.angelone_client_code and settings.angelone_pin and settings.angelone_totp_secret)
+            if not settings.angelone_enabled:
+                state = "DISABLED"
+            elif not configured:
+                state = "NOT_CONFIGURED"
+            elif last_run and last_run.status in {"success", "no_new_data"}:
+                state = "HEALTHY_LAST_RUN"
+            else:
+                state = "CONFIGURED_NOT_PROBED"
         elif caps.restricted:
             state = "REQUIRES_AUTHORIZATION"
         else:
@@ -418,30 +428,64 @@ def import_prices(
     )
 
 
+def _preferred_price_provider(settings: SettingsDep, exchange_code: str | None, requested: str | None) -> str:
+    if requested:
+        return requested
+    if (exchange_code or "").upper() in {"NSE", "BSE"}:
+        if settings.angelone_enabled and settings.angelone_api_key and settings.angelone_client_code and settings.angelone_pin and settings.angelone_totp_secret:
+            return "angelone"
+        if settings.enable_yahoo_prices:
+            return "yahoo"
+        return "india_exchange_prices"
+    return "yahoo"
+
+
 @router.post("/instruments/{instrument_id}/prices/fetch", response_model=PriceFetchResult)
 async def fetch_prices(
     instrument_id: str,
     db: DbSession,
     settings: SettingsDep,
     days: int = Query(default=365, ge=30, le=3650),
+    provider: str | None = Query(default=None, description="Optional provider key; defaults to Angel One for NSE/BSE when configured"),
 ):
-    """Fetch daily bars from the configured (optional, delayed) price provider."""
+    """Fetch daily bars from the selected provider (Angel One primary for Indian market)."""
     instrument = db.get(Instrument, instrument_id)
     if instrument is None:
         raise HTTPException(status_code=404, detail="Instrument not found")
-    service = PriceIngestionService(db, settings)
-    stored = await service.fetch_and_store(
-        instrument,
-        start=datetime.now(timezone.utc) - timedelta(days=days),
-        end=datetime.now(timezone.utc),
-    )
+    exchange = db.get(Exchange, instrument.exchange_id) if instrument.exchange_id else None
+    ex_code = exchange.code if exchange else None
+    provider_key = _preferred_price_provider(settings, ex_code, provider)
+    price_provider = get_price_provider(provider_key)
+    service = PriceIngestionService(db, settings, provider=price_provider)
+    try:
+        stored = await service.fetch_and_store(
+            instrument,
+            start=datetime.now(timezone.utc) - timedelta(days=days),
+            end=datetime.now(timezone.utc),
+        )
+    except (ConnectorUnavailable, Exception) as exc:
+        # Fallback for Indian market when Angel One fails and no explicit provider was requested.
+        if provider is None and provider_key == "angelone" and (ex_code or "").upper() in {"NSE", "BSE"} and settings.enable_yahoo_prices:
+            fallback = get_price_provider("yahoo")
+            service = PriceIngestionService(db, settings, provider=fallback)
+            stored = await service.fetch_and_store(
+                instrument,
+                start=datetime.now(timezone.utc) - timedelta(days=days),
+                end=datetime.now(timezone.utc),
+            )
+            price_provider = fallback
+        else:
+            if isinstance(exc, ConnectorUnavailable):
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+            raise HTTPException(status_code=502, detail=f"Price provider error: {exc}") from exc
+    bars = _price_bars(db, instrument.id, "1d", 1)
     return PriceFetchResult(
         instrument_id=instrument.id,
         ticker=instrument.ticker,
         stored=stored,
-        provider=service.provider.key,
-        capabilities=service.provider.capabilities.__dict__,
-        data_mode="live",
+        provider=price_provider.key,
+        capabilities=price_provider.capabilities.__dict__,
+        data_mode=_mode_from_flags([bars[-1].is_synthetic]) if bars else "live",
     )
 
 

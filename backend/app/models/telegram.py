@@ -117,6 +117,7 @@ class TelegramMembership(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     group_chat_id: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(24), default="invited", nullable=False)
     # invited|join_requested|joined|revoked|expired|declined
+    invite_link: Mapped[str | None] = mapped_column(String(512))
     invite_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

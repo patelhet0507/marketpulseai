@@ -153,16 +153,16 @@ def test_health_endpoints_and_readiness(client, db):
     db.commit()
     assert client.get("/api/health/ready").status_code == 503
     db.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)"))
-    db.execute(text("INSERT INTO alembic_version (version_num) VALUES ('d8e6f7a9b0c1')"))
+    db.execute(text("INSERT INTO alembic_version (version_num) VALUES ('e9f8a0b1c2d3')"))
     db.commit()
     ready = client.get("/api/health/ready")
     assert ready.status_code == 200, ready.text
     assert ready.json()["status"] == "ready"
-    assert ready.json()["revision"] == "d8e6f7a9b0c1"
+    assert ready.json()["revision"] == "e9f8a0b1c2d3"
     db.execute(text("UPDATE alembic_version SET version_num = 'older_revision'"))
     db.commit()
     assert client.get("/api/health/ready").status_code == 503
-    db.execute(text("UPDATE alembic_version SET version_num = 'd8e6f7a9b0c1'"))
+    db.execute(text("UPDATE alembic_version SET version_num = 'e9f8a0b1c2d3'"))
     db.commit()
     legacy = client.get("/api/health").json()
     assert legacy["status"] in {"ok", "degraded"}
@@ -227,7 +227,7 @@ def test_ci_workflow_and_single_alembic_head():
     cfg = Config(str(ROOT / "backend" / "alembic.ini"))
     cfg.set_main_option("script_location", str(ROOT / "backend" / "alembic"))
     heads = ScriptDirectory.from_config(cfg).get_heads()
-    assert len(heads) == 1 and heads[0] == "d8e6f7a9b0c1"
+    assert len(heads) == 1 and heads[0] == "e9f8a0b1c2d3"
 
 
 def test_documented_environment_and_backup_files_exist():

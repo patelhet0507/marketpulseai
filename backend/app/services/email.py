@@ -62,6 +62,27 @@ def send_password_reset_email(settings: Settings, *, to: str, token: str) -> boo
     return send_email(settings, to=to, subject=subject, text="\n".join(lines))
 
 
+def send_group_invite_email(settings: Settings, *, to: str, invite_link: str, expires_minutes: int = 10) -> bool:
+    """Email a one-time Telegram group invitation to the account's email.
+
+    The link is single-use and join-request based: possession alone admits
+    nobody - the bot approves only the verified Telegram numeric ID that
+    this invitation was issued for.
+    """
+    subject = "Your MarketPulseAI Telegram Group Invitation"
+    lines = [
+        "Your Telegram identity verification succeeded.",
+        "",
+        "Use this one-time private group invitation link within "
+        f"{expires_minutes} minutes, opened with the verified Telegram account you just connected:",
+        invite_link,
+        "",
+        "Do not forward this link. It only works for your verified Telegram identity, "
+        "expires quickly, and is revoked after use or when a fresh invitation is requested.",
+    ]
+    return send_email(settings, to=to, subject=subject, text="\n".join(lines))
+
+
 # ---------------------------------------------------------------------------
 # Per-user email notification preferences (stored in user_settings)
 # ---------------------------------------------------------------------------

@@ -26,6 +26,7 @@ from app.services.health import (
     check_scheduler,
     check_workers,
 )
+from app.services.config_validation import build_config_report
 
 router = APIRouter(tags=["health"])
 
@@ -115,3 +116,8 @@ def health_market_data(db: DbSession, settings: SettingsDep):
 def health_status(db: DbSession, settings: SettingsDep):
     """Aggregated operations view backed entirely by live component checks."""
     return build_operations_health(db, settings)
+
+@router.get("/health/config", dependencies=[Depends(require_api_key)])
+def health_config(settings: SettingsDep):
+    """Configuration readiness report (no secrets)."""
+    return build_config_report(settings)

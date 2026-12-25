@@ -125,7 +125,19 @@ def _latest_bars(db: Session, instrument_id: str, limit: int = 25) -> list[Price
 
 
 async def _handle_join_request(db: Session, settings: Settings, client, update: dict) -> int:
-    """Approve only verified, eligible identities; decline everyone else."""
+    """Approve only verified, eligible identities; decline everyone else.
+
+    Race-safe: atomically claim the pending membership row before calling
+    Telegram. Only the verified Telegram numeric user ID bound to that
+    invitation is approved; forwarded links used by any other identity are
+    declined. The invite link is revoked after successful approval and the
+    membership is marked joined+consumed. Telegram API failures never mark
+    joined.
+    """
+    from sqlalchemy import update as sql_update
+    from app.models.telegram import TelegramMembership
+    from app.models.user import User
+
     request = update.get("chat_join_request") or {}
     chat = request.get("chat") or {}
     sender = request.get("from") or {}
@@ -134,32 +146,81 @@ async def _handle_join_request(db: Session, settings: Settings, client, update: 
     group_id = (settings.telegram_group_chat_id or "").strip()
     if not chat_id or not telegram_user_id or (group_id and chat_id != group_id):
         return 0
-    identity = get_identity_for_telegram_user(db, telegram_user_id)
-    membership = None
-    approved = False
-    if identity is not None and group_id:
-        from app.models.user import User
 
-        account = db.get(User, identity.user_id)
-        membership = get_membership_for_user(db, identity.user_id)
-        invite_valid = membership is not None and membership.status in ("invited", "join_requested") and (
-            membership.invite_expires_at is None or _aware(membership.invite_expires_at) > utcnow()
-        )
-        if account is not None and account.is_active and invite_valid:
-            await client.approve_chat_join_request(chat_id, telegram_user_id)
-            membership.status = "joined"
-            membership.joined_at = utcnow()
-            approved = True
-    if not approved:
-        await client.decline_chat_join_request(chat_id, telegram_user_id)
-        if membership is not None and membership.status == "invited":
+    identity = get_identity_for_telegram_user(db, telegram_user_id)
+    membership = get_membership_for_user(db, identity.user_id) if identity is not None else None
+    now = utcnow()
+    invite_valid = (
+        identity is not None
+        and membership is not None
+        and membership.telegram_user_id == telegram_user_id
+        and membership.status in ("invited", "join_requested")
+        and (membership.invite_expires_at is None or _aware(membership.invite_expires_at) > now)
+    )
+    account = db.get(User, identity.user_id) if identity is not None else None
+    if not (invite_valid and account is not None and account.is_active and group_id):
+        try:
+            await client.decline_chat_join_request(chat_id, telegram_user_id)
+        except TelegramError:
+            logger.warning("telegram.join_request_decline_failed tg_user=%s", sanitize_log_text(telegram_user_id))
+        if membership is not None and membership.status in ("invited", "join_requested") and (membership.telegram_user_id != telegram_user_id or identity is None):
             membership.status = "declined"
+            db.flush()
+        logger.info("telegram.join_request_declined tg_user=%s reason=identity_mismatch_or_invalid_invite", sanitize_log_text(telegram_user_id))
+        return 1
+
+    # Atomic claim prevents two simultaneous requests racing to approval.
+    claimed = db.execute(
+        sql_update(TelegramMembership)
+        .where(
+            TelegramMembership.id == membership.id,
+            TelegramMembership.status.in_(["invited", "join_requested"]),
+            TelegramMembership.telegram_user_id == telegram_user_id,
+        )
+        .values(status="join_requested")
+    ).rowcount
     db.flush()
+    if not claimed:
+        try:
+            await client.decline_chat_join_request(chat_id, telegram_user_id)
+        except TelegramError:
+            pass
+        logger.info("telegram.join_request_declined tg_user=%s reason=already_claimed", sanitize_log_text(telegram_user_id))
+        return 1
+
+    try:
+        await client.approve_chat_join_request(chat_id, telegram_user_id)
+    except TelegramError:
+        # Do NOT mark joined on approval failure; leave as join_requested so it can be retried/expired.
+        logger.warning("telegram.join_request_approve_failed tg_user=%s", sanitize_log_text(telegram_user_id))
+        db.flush()
+        return 1
+
+    # Revoke the one-time invite link so it cannot be reused.
+    if membership.invite_link:
+        try:
+            await client.revoke_chat_invite_link(group_id, membership.invite_link)
+            logger.info("telegram.invite_revoked user_id=%s", sanitize_log_text(identity.user_id))
+        except TelegramError:
+            logger.warning("telegram.invite_revoke_failed user_id=%s", sanitize_log_text(identity.user_id))
+
+    membership.status = "joined"
+    membership.joined_at = now
+    membership.invite_link = None  # consumed
+    db.flush()
+    logger.info("telegram.membership_joined user_id=%s tg_user=%s", sanitize_log_text(identity.user_id), sanitize_log_text(telegram_user_id))
     return 1
 
 
 async def _verify_and_invite(db: Session, settings: Settings, client, chat_id: str, sender: dict, code: str) -> str:
-    """Redeem a verification code and reply with verified status (+ invite)."""
+    """Redeem a verification code, create a one-time invite, email it.
+
+    The invite link is NEVER returned to chat/API. It is sent only to the
+    account's registered email address.
+    """
+    from app.models.user import User
+    from app.services.email import send_group_invite_email
+
     identity = redeem_verification_code(
         db, settings,
         telegram_user_id=str(sender.get("id") or ""),
@@ -167,16 +228,48 @@ async def _verify_and_invite(db: Session, settings: Settings, client, chat_id: s
         code=code,
     )
     db.flush()
-    lines = ["Verified. Your Telegram identity is now linked to your MarketPulseAI account."]
+    account = db.get(User, identity.user_id)
+    email_to = (account.email or "").strip() if account is not None else ""
+    if not email_to:
+        logger.warning("telegram.invite_email_skipped user_id=%s reason=no_email", sanitize_log_text(identity.user_id))
+        return "Verified. Your Telegram identity is linked, but no registered email address was found for your account, so the group invitation could not be emailed. Add a verified email in MarketPulseAI and request a fresh invitation from Settings -> Telegram."
+
     try:
         invite = await create_group_invitation(db, settings, identity, client=client)
     except TelegramError:
-        invite = None
-    if invite:
-        lines.append(f"Join the private MarketPulseAI group (single-use, expires soon): {invite}")
-    elif (settings.telegram_group_chat_id or "").strip():
-        lines.append("Group invitation could not be created right now — use 'Join Group' in MarketPulse Settings -> Telegram.")
-    return "\n".join(lines)
+        logger.warning("telegram.invite_create_failed user_id=%s", sanitize_log_text(identity.user_id))
+        return "Verified. Your Telegram identity is linked, but the group invitation could not be created right now. Request a fresh invitation from MarketPulse Settings -> Telegram."
+
+    if not invite:
+        return "Verified. Your Telegram identity is linked. The private group is not configured yet; ask the administrator to finish Telegram group setup."
+
+    sent = False
+    try:
+        sent = send_group_invite_email(settings, to=email_to, invite_link=invite, expires_minutes=10)
+    except Exception:
+        logger.exception("telegram.invite_email_failed user_id=%s", sanitize_log_text(identity.user_id))
+    if not sent:
+        # Revoke the unsent link so an emailed-but-undelivered link cannot linger.
+        try:
+            group_id = (settings.telegram_group_chat_id or "").strip()
+            if group_id:
+                await client.revoke_chat_invite_link(group_id, invite)
+        except Exception:
+            pass
+        membership = get_membership_for_user(db, identity.user_id)
+        if membership is not None and membership.invite_link == invite:
+            membership.invite_link = None
+            membership.status = "revoked"
+            db.flush()
+        logger.warning("telegram.invite_email_not_sent user_id=%s", sanitize_log_text(identity.user_id))
+        return "Verified. Your Telegram identity is linked, but the invitation email could not be delivered. Check email configuration and request a fresh invitation from MarketPulse Settings -> Telegram."
+
+    logger.info("telegram.invite_emailed user_id=%s", sanitize_log_text(identity.user_id))
+    return (
+        "Verified. Your Telegram identity is linked to your MarketPulseAI account. "
+        "A one-time private group invitation link (expires in 10 minutes) was sent to your registered email address. "
+        "Open it with this same verified Telegram account. Do not forward the link."
+    )
 
 
 async def handle_update(db: Session, settings: Settings, client, update: dict, *, bot_user_id: str | None = None) -> int:

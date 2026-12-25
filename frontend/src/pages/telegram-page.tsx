@@ -60,7 +60,7 @@ export default function TelegramPage() {
 
   const [linkCode, setLinkCode] = useState<TelegramLinkCode | null>(null);
   const [verification, setVerification] = useState<{ code: string; expires_at: string; bot_username?: string | null } | null>(null);
-  const [inviteLink, setInviteLink] = useState<string | null>(null);
+  const [inviteNote, setInviteNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -116,16 +116,14 @@ export default function TelegramPage() {
     wrap(async () => {
       const created = await api.post<{ code: string; expires_at: string; bot_username?: string | null }>("/telegram/verification-code", {});
       setVerification(created);
-      setInviteLink(null);
+      setInviteNote(null);
     });
 
   const joinGroup = () =>
     wrap(async () => {
-      const res = await api.post<{ invite_link?: string | null }>("/telegram/group-invite", {});
-      if (res.invite_link) {
-        setInviteLink(res.invite_link);
-        window.open(res.invite_link, "_blank", "noreferrer");
-      }
+      const res = await api.post<{ delivered?: string; expires_at?: string | null; note?: string }>("/telegram/group-invite", {});
+      setInviteNote(res.note || "A one-time invitation link was emailed to your registered email address.");
+      setMessage(res.note || "Invitation emailed. Check your registered email address.");
       refetch();
     });
 
@@ -134,7 +132,7 @@ export default function TelegramPage() {
       await api.delete("/telegram/identity");
       setConfirmUnlink(false);
       setVerification(null);
-      setInviteLink(null);
+      setInviteNote(null);
       setMessage("Telegram identity unlinked and group access revoked.");
       refetch();
     });
@@ -351,22 +349,23 @@ export default function TelegramPage() {
           ) : (
             <div className="space-y-2">
               <p className="text-xs leading-5 text-muted">
-                Your Telegram identity is verified for this account. Membership is separate: join the private
-                group only with your personal single-use invitation — only your verified Telegram ID is approved.
+                Your Telegram identity is verified for this account. Membership is separate: a one-time, 10-minute
+                invitation link is emailed to your registered MarketPulseAI email address. Open it with this verified
+                Telegram account; forwarded links are rejected and cannot admit anyone else.
               </p>
               {status.membership_status === "joined" ? (
                 <Badge variant="live">Group member — you receive the common notification stream</Badge>
               ) : (
                 <Button size="sm" disabled={busy || !status.configured} onClick={joinGroup}>
-                  <ExternalLink className="h-3.5 w-3.5" /> Join private group
+                  <Send className="h-3.5 w-3.5" /> {status.membership_status === "invited" ? "Email me a fresh invitation" : "Email me a group invitation"}
                 </Button>
               )}
-              {inviteLink ? (
-                <p className="text-xs text-bull">
-                  Invitation created — complete the join request in Telegram now:{" "}
-                  <a href={inviteLink} target="_blank" rel="noreferrer" className="underline">open group invitation</a>
-                </p>
+              {inviteNote ? (
+                <p className="text-xs text-bull">{inviteNote}</p>
               ) : null}
+              <p className="text-[11px] leading-5 text-muted">
+                Didn&apos;t receive it? Check spam and SMTP configuration, then request a fresh invitation. Requesting a fresh invitation invalidates the previous link.
+              </p>
               <div>
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmUnlink(true)}>
                   Unlink my Telegram identity

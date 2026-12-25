@@ -50,6 +50,34 @@ def yahoo_symbol_for(instrument: Instrument, exchange_code: str) -> str | None:
     return None
 
 
+def angelone_symbol_for(instrument: Instrument, exchange_code: str) -> str | None:
+    """Build Angel One provider symbol: angelone:{EXCHANGE}:{TOKEN}:{TRADINGSYMBOL}.
+
+    Uses explicit provider_symbols mapping when present. No hardcoded tokens.
+    """
+    symbols = instrument.provider_symbols or {}
+    cfg = symbols.get("angelone") if isinstance(symbols.get("angelone"), dict) else {}
+    token = symbols.get("angelone_token") or cfg.get("token")
+    tradingsymbol = symbols.get("angelone_symbol") or cfg.get("symbol") or symbols.get("angelone_tradingsymbol")
+    exch = (exchange_code or "").upper()
+    if token and tradingsymbol and exch in {"NSE", "BSE"}:
+        return f"angelone:{exch}:{token}:{tradingsymbol}"
+    # allow resolving later via master by returning a resolvable marker
+    if exch in {"NSE", "BSE"}:
+        # tradingsymbol may be resolved from master; token required
+        if token:
+            return f"angelone:{exch}:{token}:{tradingsymbol or instrument.ticker.upper()}"
+    return None
+
+
+def provider_symbol_for(instrument: Instrument, exchange_code: str, provider_key: str) -> str | None:
+    if provider_key == "angelone":
+        return angelone_symbol_for(instrument, exchange_code)
+    if provider_key == "yahoo":
+        return yahoo_symbol_for(instrument, exchange_code)
+    return None
+
+
 class PriceIngestionService:
     def __init__(self, db: Session, settings: Settings, provider: PriceProvider | None = None):
         self.db = db
@@ -112,11 +140,14 @@ class PriceIngestionService:
         interval: str = "1d",
     ) -> int:
         exchange = self.db.get(Exchange, instrument.exchange_id)
-        symbol = yahoo_symbol_for(instrument, exchange.code if exchange else "")
+        exchange_code = exchange.code if exchange else ""
+        symbol = provider_symbol_for(instrument, exchange_code, self.provider.key)
+        if not symbol and self.provider.key == "yahoo":
+            symbol = yahoo_symbol_for(instrument, exchange_code)
         if not symbol:
+            hint = "Set provider_symbols.angelone_token/angelone_symbol" if self.provider.key == "angelone" else "Set metadata.yahoo_symbol or provide a CSV import"
             raise ConnectorUnavailable(
-                f"No price symbol mapping for {instrument.ticker} on {exchange.code if exchange else 'unknown'}. "
-                "Set metadata.yahoo_symbol or provide a CSV import."
+                f"No price symbol mapping for {instrument.ticker} on {exchange_code or 'unknown'} ({self.provider.key}). {hint}."
             )
         points = await self.provider.fetch_ohlcv(
             symbol,

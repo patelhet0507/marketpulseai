@@ -5,6 +5,7 @@ from fastapi import APIRouter
 from app.api.routes import (
     accuracy,
     alerts,
+    angelone,
     auth,
     backtests,
     credentials,
@@ -30,6 +31,7 @@ api_router.include_router(alerts.jobs_router)
 api_router.include_router(overview.router)
 api_router.include_router(events.router)
 api_router.include_router(markets.router)
+api_router.include_router(angelone.router)
 api_router.include_router(data_quality.router)
 api_router.include_router(review.router)
 api_router.include_router(research.router)
