@@ -59,6 +59,8 @@ export default function TelegramPage() {
   );
 
   const [linkCode, setLinkCode] = useState<TelegramLinkCode | null>(null);
+  const [personalBotToken, setPersonalBotToken] = useState("");
+  const [personalWebhookSecret, setPersonalWebhookSecret] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -275,6 +277,69 @@ export default function TelegramPage() {
               )
             ) : null}
           </div>
+        </div>
+      </Section>
+
+      <Section title="Your own Telegram bot (optional)" description="Use your OWN bot instead of the platform bot. The token is encrypted on the server for your account only — other accounts are never affected.">
+        <div className="space-y-3 px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={status.personal_bot_configured ? "bull" : "outline"}>
+              {status.personal_bot_configured ? `your bot · @${status.bot_username ?? "configured"}` : status.configured ? "using platform bot" : "no bot configured"}
+            </Badge>
+          </div>
+          <p className="text-xs leading-5 text-muted">
+            Create a bot with @BotFather, paste its token here, then set its webhook to your backend
+            <span className="mono text-ink"> /api/telegram/webhook</span> with the secret shown once below.
+            Then generate a linking code above and connect your chat to YOUR bot.
+          </p>
+          {personalWebhookSecret ? (
+            <div className="rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-xs">
+              <p className="font-medium text-ink">Your bot webhook secret — copy it now; it will not be shown again</p>
+              <code className="mono mt-1 block break-all text-ink">{personalWebhookSecret}</code>
+              <Button size="sm" variant="ghost" className="mt-1" onClick={() => setPersonalWebhookSecret(null)}>Dismiss</Button>
+            </div>
+          ) : null}
+          <form
+            className="flex max-w-xl gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void wrap(async () => {
+                const res = await api.post<{ webhook_secret?: string | null }>("/telegram/bot-token", { token: personalBotToken.trim() });
+                setPersonalBotToken("");
+                setPersonalWebhookSecret(res.webhook_secret ?? null);
+                setMessage("Your own Telegram bot connected for this account.");
+                refetch();
+              });
+            }}
+          >
+            <Input
+              type="password"
+              autoComplete="off"
+              aria-label="Your Telegram bot token"
+              placeholder="123456789:AA…bot token from BotFather"
+              value={personalBotToken}
+              onChange={(event) => setPersonalBotToken(event.target.value)}
+            />
+            <Button type="submit" size="sm" disabled={busy || personalBotToken.trim().length < 10}>
+              <Link2 className="h-3.5 w-3.5" /> Save my bot
+            </Button>
+          </form>
+          {status.personal_bot_configured ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              onClick={() =>
+                void wrap(async () => {
+                  await api.delete("/telegram/bot-token");
+                  setMessage("Your personal bot was removed; this account falls back to the platform bot (if configured).");
+                  refetch();
+                })
+              }
+            >
+              <Unlink className="h-3.5 w-3.5" /> Remove my bot token
+            </Button>
+          ) : null}
         </div>
       </Section>
 

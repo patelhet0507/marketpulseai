@@ -50,9 +50,11 @@ def _scrub(text: str, token: str) -> str:
 
 
 class HttpxTelegramClient:
-    def __init__(self, settings: Settings, http: httpx.AsyncClient | None = None):
+    def __init__(self, settings: Settings, http: httpx.AsyncClient | None = None, *, token_override: str | None = None):
         self.settings = settings
-        self._token = settings.telegram_bot_token or ""
+        # Per-account personal bots pass their own decrypted token here;
+        # everyone else uses the platform bot from settings.
+        self._token = (token_override or settings.telegram_bot_token or "")
         self._http = http
 
     @property

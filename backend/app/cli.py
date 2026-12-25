@@ -189,6 +189,26 @@ def cmd_status(_: argparse.Namespace) -> None:
         db.close()
 
 
+def cmd_promote_owner(args: argparse.Namespace) -> None:
+    """Operator-only bootstrap: upgrade the existing account to platform owner.
+
+    Idempotent and safe to re-run. Refuses to create accounts - if the
+    email is not registered yet, register it in the app first, then re-run.
+    """
+    from app.services.auth import promote_platform_owner
+
+    db = _session_or_hint()
+    try:
+        user = promote_platform_owner(db, args.email)
+        if user is None:
+            print(f"No existing account found for {args.email}; register it first, then re-run.", file=sys.stderr)
+            raise SystemExit(2)
+        db.commit()
+        print(f"Platform owner ready: id={user.id} email={user.email} role={user.role} is_platform_owner={user.is_platform_owner}")
+    finally:
+        db.close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m app.cli", description="MarketPulse AI utilities")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -228,6 +248,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     status = sub.add_parser("status", help="Print database counts")
     status.set_defaults(func=cmd_status)
+
+    promote = sub.add_parser(
+        "promote-owner",
+        help="Idempotently promote an EXISTING account to platform owner + SUPERADMIN (never creates a user)",
+    )
+    promote.add_argument("--email", default="patelhet.0507@gmail.com", help="Existing account email to promote")
+    promote.set_defaults(func=cmd_promote_owner)
     return parser
 
 

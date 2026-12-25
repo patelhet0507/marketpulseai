@@ -39,6 +39,22 @@ class TelegramLink(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class TelegramBotConfig(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """An account's OWN telegram bot (encrypted token), independent of every
+    other account and of the platform bot. Absence means the account uses
+    the platform bot (TELEGRAM_BOT_TOKEN) when one is configured."""
+
+    __tablename__ = "telegram_bot_configs"
+    __table_args__ = (Index("ix_telegram_bot_configs_user_id", "user_id", unique=True),)
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    encrypted_token: Mapped[str] = mapped_column(Text, nullable=False)
+    webhook_secret_hash: Mapped[str | None] = mapped_column(String(64))
+    bot_username: Mapped[str | None] = mapped_column(String(128))
+    status: Mapped[str] = mapped_column(String(16), default="active", nullable=False)  # active|disabled
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class TelegramLinkCode(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """Single-use, expiring ownership proof; only the hash is ever stored."""
 

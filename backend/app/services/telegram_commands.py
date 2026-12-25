@@ -118,7 +118,7 @@ def _latest_bars(db: Session, instrument_id: str, limit: int = 25) -> list[Price
     return list(reversed(rows))
 
 
-async def handle_update(db: Session, settings: Settings, client, update: dict) -> int:
+async def handle_update(db: Session, settings: Settings, client, update: dict, *, bot_user_id: str | None = None) -> int:
     message = update.get("message") or {}
     chat = message.get("chat") or {}
     chat_id = str(chat.get("id") or "")
@@ -130,7 +130,12 @@ async def handle_update(db: Session, settings: Settings, client, update: dict) -
     command = parts[0].lower().split("@")[0]
     args = parts[1:]
 
-    link = get_link_for_chat(db, chat_id)
+    all_links = get_links_for_chat(db, chat_id)
+    if bot_user_id:
+        # Personal-bot webhook: only this bot owner's account is in scope.
+        link = next((candidate for candidate in all_links if candidate.user_id == bot_user_id), None)
+    else:
+        link = all_links[0] if all_links else None
     if link is not None:
         touch_link(db, link)
         db.flush()
@@ -143,13 +148,16 @@ async def handle_update(db: Session, settings: Settings, client, update: dict) -
             # accounts on the shared bot.
             if args:
                 try:
-                    redeem_link_code(
+                    linked = redeem_link_code(
                         db, settings,
                         chat_id=chat_id,
                         telegram_user_id=str(sender.get("id") or "") or None,
                         username=(str(sender.get("username")) if sender.get("username") else None),
                         code=args[0],
                     )
+                    if bot_user_id and linked.user_id != bot_user_id:
+                        db.rollback()
+                        return await _reply(client, chat_id, format_message("Link failed", [(None, esc("That code belongs to a different account than this bot."))], footer=FOOTER))
                 except TelegramLinkError as exc:
                     return await _reply(client, chat_id, format_message("Link failed", [(None, esc(str(exc)))], footer=FOOTER))
                 db.flush()
@@ -184,6 +192,9 @@ async def handle_update(db: Session, settings: Settings, client, update: dict) -
                     username=(str(sender.get("username")) if sender.get("username") else None),
                     code=args[0],
                 )
+                if bot_user_id and linked.user_id != bot_user_id:
+                    db.rollback()
+                    return await _reply(client, chat_id, format_message("Link failed", [(None, esc("That code belongs to a different account than this bot."))], footer=FOOTER))
             except TelegramLinkError as exc:
                 return await _reply(client, chat_id, format_message("Link failed", [(None, esc(str(exc)))], footer=FOOTER))
             db.flush()

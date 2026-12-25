@@ -2,13 +2,14 @@
 
 export type DataMode = "live" | "demo" | "mixed";
 
-export type Role = "OWNER" | "ADMIN" | "RESEARCHER" | "VIEWER";
+export type Role = "SUPERADMIN" | "OWNER" | "ADMIN" | "RESEARCHER" | "VIEWER";
 
 export interface UserProfile {
   id: string;
   email: string;
   display_name: string | null;
   role: Role;
+  is_platform_owner?: boolean;
   is_active: boolean;
   is_verified: boolean;
   last_login_at?: string | null;
@@ -543,6 +544,8 @@ export interface TelegramStatus {
   mode: string;
   shared_bot?: boolean;
   bot_username?: string | null;
+  personal_bot_configured?: boolean;
+  using_platform_bot?: boolean;
   linked: boolean;
   username?: string | null;
   linked_at?: string | null;

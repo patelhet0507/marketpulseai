@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { ApiError, api, setBearerTokenProvider, setUnauthorizedHandler } from "@/lib/api";
+import { ApiError, api, setBearerTokenProvider, setStoredApiKey, setUnauthorizedHandler } from "@/lib/api";
 import type { AuthConfig, AuthSession, AuthState, UserProfile } from "@/lib/types";
 
 interface AuthContextValue extends AuthState {
@@ -41,8 +41,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Short-lived access token is held in memory only; refresh stays in an HttpOnly cookie.
   const accessToken = useRef<string | null>(null);
 
+  const previousUserId = useRef<string | null>(null);
+
   const applyMe = useCallback(async () => {
     const me = await api.get<AuthState>("/auth/me");
+    // Account switching must not leak the previous account's browser-held
+    // legacy API key into the new account's session.
+    if (previousUserId.current && me.user && previousUserId.current !== me.user.id) {
+      setStoredApiKey("");
+    }
+    previousUserId.current = me.user?.id ?? null;
     setState({
       user: me.user,
       permissions: me.permissions ?? [],
@@ -122,6 +130,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await api.post("/auth/logout");
     } finally {
       accessToken.current = null;
+      previousUserId.current = null;
+      // Private browser state never survives logout into the next account.
+      setStoredApiKey("");
       setState(EMPTY_STATE);
       setSessionExpired(false);
     }

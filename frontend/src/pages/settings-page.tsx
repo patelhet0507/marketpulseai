@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
-import { Input, Label } from "@/components/ui/input";
+import { Input, Label, Select } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useApi } from "@/hooks/useApi";
@@ -29,6 +29,20 @@ interface PublicSettings {
 
 const EDITABLE_SETTINGS = new Set(["ui", "research"]);
 
+const PROVIDERS = [
+  "alpha_vantage", "finnhub", "twelve_data", "polygon", "financial_modeling_prep",
+  "fred", "newsapi", "openai", "anthropic", "gemini", "groq", "cohere", "generic",
+] as const;
+
+interface ProviderCredential {
+  id: string;
+  provider: string;
+  label: string;
+  masked_hint: string;
+  status: string;
+  last_validated_at?: string | null;
+}
+
 export default function SettingsPage() {
   const [apiKey, setApiKey] = useState(getStoredApiKey());
   const [keyMessage, setKeyMessage] = useState<string | null>(null);
@@ -45,6 +59,14 @@ export default function SettingsPage() {
     () => api.get<Page<AuditLog>>("/audit?limit=15"),
     [],
   );
+  const { data: credentials, refetch: refetchCredentials } = useApi(
+    () => api.get<ProviderCredential[]>("/credentials"),
+    [],
+  );
+  const [credProvider, setCredProvider] = useState<string>("alpha_vantage");
+  const [credLabel, setCredLabel] = useState("default");
+  const [credValue, setCredValue] = useState("");
+  const [credBusy, setCredBusy] = useState(false);
 
   const saveKey = () => {
     setStoredApiKey(apiKey.trim());
@@ -164,6 +186,71 @@ export default function SettingsPage() {
       </div>
 
       <SecurityPanel />
+
+      <Section title="Provider API keys (yours only)" description="Encrypted on the server under your account. Other accounts can never see or overwrite them; only a masked hint is shown.">
+        <div className="space-y-3 px-4 py-3">
+          <form
+            className="grid gap-2 md:grid-cols-4"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              setCredBusy(true);
+              setActionError(null);
+              try {
+                await api.post("/credentials", { provider: credProvider, label: credLabel.trim() || "default", value: credValue });
+                setCredValue("");
+                refetchCredentials();
+              } catch (err) {
+                setActionError(err instanceof ApiError ? err.detail : String(err));
+              } finally {
+                setCredBusy(false);
+              }
+            }}
+          >
+            <div>
+              <Label htmlFor="cred-provider">Provider</Label>
+              <Select id="cred-provider" value={credProvider} onChange={(event) => setCredProvider(event.target.value)}>
+                {PROVIDERS.map((p) => <option key={p} value={p}>{p.replace(/_/g, " ")}</option>)}
+              </Select>
+            </div>
+            <div>
+              <Label htmlFor="cred-label">Label</Label>
+              <Input id="cred-label" value={credLabel} maxLength={128} onChange={(event) => setCredLabel(event.target.value)} />
+            </div>
+            <div>
+              <Label htmlFor="cred-value">API key</Label>
+              <Input id="cred-value" type="password" autoComplete="off" required value={credValue} onChange={(event) => setCredValue(event.target.value)} placeholder="Paste your key (encrypted, never shown again)" />
+            </div>
+            <div className="flex items-end">
+              <Button type="submit" size="sm" disabled={credBusy || !credValue.trim()}>
+                <Save className="h-3.5 w-3.5" /> Save for my account
+              </Button>
+            </div>
+          </form>
+          {!credentials?.length ? (
+            <p className="text-xs text-muted">No provider keys saved for your account yet. Platform keys configured by the owner are never substituted into your account automatically.</p>
+          ) : (
+            <ul className="divide-y divide-line/50">
+              {credentials.map((cred) => (
+                <li key={cred.id} className="flex flex-wrap items-center gap-2 py-2 text-xs">
+                  <span className="font-medium">{cred.provider.replace(/_/g, " ")}</span>
+                  <span className="text-muted">{cred.label}</span>
+                  <span className="mono">{cred.masked_hint}</span>
+                  <Badge variant={cred.status === "active" ? "bull" : "outline"}>{cred.status}</Badge>
+                  {cred.last_validated_at ? <span className="text-muted">validated {formatDateTime(cred.last_validated_at)}</span> : null}
+                  <span className="ml-auto flex gap-1.5">
+                    <Button size="sm" variant="ghost" disabled={credBusy} onClick={async () => { setCredBusy(true); try { await api.post(`/credentials/${cred.id}/validate`); refetchCredentials(); } catch (err) { setActionError(err instanceof ApiError ? err.detail : String(err)); } finally { setCredBusy(false); } }}>
+                      Validate
+                    </Button>
+                    <Button size="sm" variant="danger" disabled={credBusy} onClick={async () => { setCredBusy(true); try { await api.delete(`/credentials/${cred.id}`); refetchCredentials(); } catch (err) { setActionError(err instanceof ApiError ? err.detail : String(err)); } finally { setCredBusy(false); } }}>
+                      <Trash2 className="h-3.5 w-3.5" /> Delete
+                    </Button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </Section>
 
       <Section title="Stored preferences" description="Server-side settings. Only non-sensitive keys are editable here.">
         {!settings || settings.length === 0 ? (

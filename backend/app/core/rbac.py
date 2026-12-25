@@ -13,6 +13,7 @@ from fastapi import HTTPException, status
 
 
 class Role(str, Enum):
+    SUPERADMIN = "SUPERADMIN"
     OWNER = "OWNER"
     ADMIN = "ADMIN"
     RESEARCHER = "RESEARCHER"
@@ -50,6 +51,7 @@ ROLE_RANK: dict[Role, int] = {
     Role.RESEARCHER: 1,
     Role.ADMIN: 2,
     Role.OWNER: 3,
+    Role.SUPERADMIN: 4,
 }
 
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
@@ -99,6 +101,9 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
         Permission.AUDIT_READ,
     }),
     Role.OWNER: frozenset(Permission),
+    # Platform superadmin: every permission (the is_platform_owner flag is
+    # the additional permanent-owner designation layered on top).
+    Role.SUPERADMIN: frozenset(Permission),
 }
 
 # Scope strings for hashed personal API keys (a strict subset of permissions).
@@ -157,7 +162,7 @@ def permissions_for_scopes(scopes: list[str] | None) -> frozenset[str]:
 
 def can_manage_role(actor_role: Role, target_role: Role, *, actor_id: str | None = None, target_id: str | None = None) -> bool:
     """Hierarchy guard: nobody can grant or modify a role at or above their own."""
-    if actor_role == Role.OWNER:
+    if actor_role in (Role.OWNER, Role.SUPERADMIN):
         return True
     if target_role == Role.OWNER:
         return False
@@ -203,6 +208,14 @@ def route_required_permission(method: str, path: str) -> Permission | None:
     if path.startswith("/notifications/dispatch-pending"):
         return Permission.SETTINGS_MANAGE
     if path.startswith("/settings/") or path.startswith("/settings"):
+        return Permission.SETTINGS_MANAGE_OWN
+    if path.startswith("/credentials"):
+        # Per-account provider credentials: own-account management only
+        # (ownership is additionally enforced by user_id scoping in routes).
+        return Permission.SETTINGS_MANAGE_OWN
+    if path.startswith("/telegram"):
+        # Per-account telegram management (links, prefs, own bot token);
+        # the webhook receiver does not pass through require_api_key.
         return Permission.SETTINGS_MANAGE_OWN
     if path.startswith("/research/saved"):
         return Permission.SAVED_RESEARCH_MANAGE

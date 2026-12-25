@@ -24,11 +24,12 @@ from app.models.market import (
     PriceProviderRun,
 )
 from app.models.sources import IngestionJob, Source, SourceRun
-from app.models.telegram import TelegramDelivery, TelegramLink, TelegramLinkCode, TelegramPreference
+from app.models.telegram import TelegramBotConfig, TelegramDelivery, TelegramLink, TelegramLinkCode, TelegramPreference
 from app.models.user import (
     ApiToken,
     AuditLog,
     Notification,
+    ProviderCredential,
     ReviewAction,
     UserSettings,
     Watchlist,
@@ -50,6 +51,8 @@ __all__ = [
     "TelegramLinkCode",
     "TelegramPreference",
     "TelegramDelivery",
+    "TelegramBotConfig",
+    "ProviderCredential",
     "RawDocument",
     "NewsEvent",
     "EventEntity",

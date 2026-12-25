@@ -11,6 +11,7 @@ and linking codes are only ever returned once at creation time.
 from __future__ import annotations
 
 import logging
+import secrets
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
@@ -22,8 +23,11 @@ from app.api.deps import DbSession, SettingsDep
 from app.core.config import Settings
 from app.core.logging import sanitize_log_text
 from app.core.security import BOOTSTRAP_OWNER_ID, AuthContext, constant_time_equal, require_api_key
-from app.models.telegram import TelegramDelivery
+from app.db.base import utcnow
+from app.models.telegram import TelegramBotConfig, TelegramDelivery
 from app.schemas.telegram import (
+    TelegramBotTokenIn,
+    TelegramBotTokenOut,
     TelegramDeliveryOut,
     TelegramLinkCodeOut,
     TelegramPreferenceOut,
@@ -34,16 +38,20 @@ from app.schemas.telegram import (
     TelegramWebhookSetRequest,
 )
 from app.services.audit import record_audit
+from app.services.credentials import encrypt_credential
 from app.services.telegram import (
     CATEGORIES,
     create_link_code,
+    get_bot_client_for_user,
     get_link_for_user,
     get_preferences,
+    get_telegram_bot_config,
     normalize_priority,
+    sha256_hex,
     unlink,
     validate_timezone,
 )
-from app.services.telegram_client import TelegramError, get_telegram_client
+from app.services.telegram_client import HttpxTelegramClient, TelegramError, get_telegram_client
 from app.services.telegram_dispatch import enqueue_alert, process_pending
 
 logger = logging.getLogger(__name__)
@@ -91,18 +99,25 @@ def telegram_status(db: DbSession, settings: SettingsDep, ctx: AuthContext = Dep
     user_id = _owner(ctx)
     link = get_link_for_user(db, user_id)
     prefs = get_preferences(db, user_id)
+    personal = get_telegram_bot_config(db, user_id)
     db.commit()
-    if not settings.telegram_configured:
-        note = "Telegram bot is not configured on the server (TELEGRAM_BOT_TOKEN is unset)."
+    personal_configured = personal is not None
+    configured = settings.telegram_configured or personal_configured
+    if not configured:
+        note = "No Telegram bot configured: set the platform bot (TELEGRAM_BOT_TOKEN) or connect your own bot below."
     elif link is None:
-        note = "One common bot for all accounts: generate a code and tap Connect in Telegram, or send /link CODE to the bot."
+        note = "Generate a code and tap Connect in Telegram, or send /link CODE to your bot."
+    elif personal_configured:
+        note = "Linked to your own bot. Manage categories, quiet hours and thresholds below."
     else:
-        note = "Linked to the common bot. Manage categories, quiet hours and thresholds below."
+        note = "Linked to the platform bot. Manage categories, quiet hours and thresholds below."
     return TelegramStatusOut(
-        configured=settings.telegram_configured,
+        configured=configured,
         mode=settings.telegram_mode,
         shared_bot=True,
-        bot_username=settings.telegram_bot_username or None,
+        bot_username=(personal.bot_username if personal else None) or settings.telegram_bot_username or None,
+        personal_bot_configured=personal_configured,
+        using_platform_bot=not personal_configured,
         linked=link is not None,
         username=link.telegram_username if link else None,
         linked_at=link.linked_at if link else None,
@@ -121,6 +136,66 @@ def telegram_link_code(
     _audit(db, request, ctx, "telegram.link_code.create")
     db.commit()
     return TelegramLinkCodeOut(code=code, expires_at=expires_at)
+
+
+@management.post("/bot-token", response_model=TelegramBotTokenOut)
+async def telegram_set_personal_bot_token(
+    payload: TelegramBotTokenIn,
+    db: DbSession,
+    settings: SettingsDep,
+    request: Request,
+    ctx: AuthContext = Depends(require_api_key),
+):
+    """Connect THIS account's own Telegram bot (encrypted at rest).
+
+    Validated live via getMe before saving. Other accounts are unaffected.
+    Returns a per-account webhook secret once (store it in Telegram's
+    setWebhook call for this bot); only its SHA-256 hash is kept.
+    """
+    user_id = _owner(ctx)
+    token = payload.token.strip()
+    if ":" not in token or len(token) < 20:
+        raise HTTPException(status_code=422, detail="That does not look like a Telegram bot token (expected '<id>:<secret>' from @BotFather).")
+    client = HttpxTelegramClient(settings, token_override=token)
+    try:
+        me = await client.get_me()
+    except TelegramError as exc:
+        raise HTTPException(status_code=502, detail=f"Telegram rejected this bot token: {sanitize_log_text(exc)[:300]}") from exc
+    webhook_secret = secrets.token_urlsafe(32)
+    row = db.scalar(select(TelegramBotConfig).where(TelegramBotConfig.user_id == user_id))
+    if row is None:
+        row = TelegramBotConfig(user_id=user_id, encrypted_token="", status="active")
+        db.add(row)
+    row.encrypted_token = encrypt_credential(settings, token)
+    row.webhook_secret_hash = sha256_hex(webhook_secret)
+    row.bot_username = me.get("username")
+    row.status = "active"
+    row.last_verified_at = utcnow()
+    _audit(db, request, ctx, "telegram.bot_token.set", {"bot_username": row.bot_username})
+    db.commit()
+    return TelegramBotTokenOut(
+        personal_configured=True,
+        bot_username=row.bot_username,
+        using_platform_bot=False,
+        webhook_secret=webhook_secret if settings.telegram_mode == "webhook" else None,
+    )
+
+
+@management.delete("/bot-token")
+def telegram_remove_personal_bot_token(
+    db: DbSession,
+    request: Request,
+    ctx: AuthContext = Depends(require_api_key),
+):
+    user_id = _owner(ctx)
+    row = get_telegram_bot_config(db, user_id)
+    removed = False
+    if row is not None:
+        db.delete(row)
+        removed = True
+    _audit(db, request, ctx, "telegram.bot_token.remove", {"was_configured": removed})
+    db.commit()
+    return {"removed": removed}
 
 
 @management.delete("/link")
@@ -224,8 +299,8 @@ async def telegram_test(
     db: DbSession, settings: SettingsDep, request: Request, ctx: AuthContext = Depends(require_api_key)
 ):
     user_id = _owner(ctx)
-    if not settings.telegram_configured:
-        return TelegramTestOut(queued=False, detail="Telegram bot is not configured (TELEGRAM_BOT_TOKEN unset).")
+    if not settings.telegram_configured and get_telegram_bot_config(db, user_id) is None:
+        return TelegramTestOut(queued=False, detail="No Telegram bot available: set TELEGRAM_BOT_TOKEN or connect your own bot first.")
     if get_link_for_user(db, user_id) is None:
         return TelegramTestOut(queued=False, detail="No linked Telegram chat. Generate a linking code and send /link CODE to the bot first.")
     delivery = enqueue_alert(
@@ -250,7 +325,7 @@ async def telegram_test(
             detail=f"Test notification suppressed ({reason}). Check pause/quiet-hours/preferences.",
             delivery_id=delivery.id,
         )
-    client = get_telegram_client(settings)
+    client = get_bot_client_for_user(db, settings, user_id)
     try:
         await process_pending(db, settings, client, limit=5, user_id=user_id)
     except TelegramError:
@@ -410,17 +485,35 @@ async def telegram_setup_status(db: DbSession, settings: SettingsDep, ctx: AuthC
 
 @router.post("/telegram/webhook")
 async def telegram_webhook(request: Request, db: DbSession, settings: SettingsDep):
-    """Telegram -> MarketPulse. Authenticated by the Bot API secret token."""
-    if not settings.telegram_bot_token:
-        raise HTTPException(status_code=503, detail="Telegram bot is not configured")
-    if not settings.telegram_webhook_secret:
-        raise HTTPException(
-            status_code=503,
-            detail="TELEGRAM_WEBHOOK_SECRET is not configured; webhook delivery is disabled",
-        )
+    """Telegram -> MarketPulse. Authenticated by the Bot API secret token.
+
+    Routing: a per-account personal bot's webhook secret (hashed at rest)
+    scopes the update to that account only; otherwise the platform bot
+    secret applies and the account is resolved by the linking code/link.
+    """
     provided = request.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
-    if not constant_time_equal(provided, settings.telegram_webhook_secret):
-        raise HTTPException(status_code=401, detail="Invalid webhook secret")
+    scoped_user_id: str | None = None
+    if provided:
+        provided_hash = sha256_hex(provided)
+        for cfg in db.scalars(
+            select(TelegramBotConfig).where(
+                TelegramBotConfig.status == "active",
+                TelegramBotConfig.webhook_secret_hash.is_not(None),
+            )
+        ).all():
+            if constant_time_equal(provided_hash, cfg.webhook_secret_hash or ""):
+                scoped_user_id = cfg.user_id
+                break
+    if scoped_user_id is None:
+        if not settings.telegram_bot_token:
+            raise HTTPException(status_code=503, detail="Telegram bot is not configured")
+        if not settings.telegram_webhook_secret:
+            raise HTTPException(
+                status_code=503,
+                detail="TELEGRAM_WEBHOOK_SECRET is not configured; webhook delivery is disabled",
+            )
+        if not constant_time_equal(provided, settings.telegram_webhook_secret):
+            raise HTTPException(status_code=401, detail="Invalid webhook secret")
     try:
         update = await request.json()
     except Exception:
@@ -437,9 +530,9 @@ async def telegram_webhook(request: Request, db: DbSession, settings: SettingsDe
             return {"ok": True, "stale": True}
     from app.services.telegram_commands import handle_update
 
-    client = get_telegram_client(settings)
+    client = get_bot_client_for_user(db, settings, scoped_user_id) if scoped_user_id else get_telegram_client(settings)
     try:
-        await handle_update(db, settings, client, update)
+        await handle_update(db, settings, client, update, bot_user_id=scoped_user_id)
         db.commit()
     except TelegramError:
         db.rollback()

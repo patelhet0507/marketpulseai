@@ -16,7 +16,7 @@ import { useAuth } from "@/lib/auth";
 import type { Role, UserProfile } from "@/lib/types";
 import { formatDateTime } from "@/lib/utils";
 
-const ROLES: Role[] = ["OWNER", "ADMIN", "RESEARCHER", "VIEWER"];
+const ROLES: Role[] = ["SUPERADMIN", "OWNER", "ADMIN", "RESEARCHER", "VIEWER"];
 
 export default function AdminPage() {
   const { user: currentUser, role } = useAuth();
@@ -175,7 +175,10 @@ export default function AdminPage() {
                 const isSelf = target.id === currentUser?.id;
                 return (
                   <TableRow key={target.id}>
-                    <TableCell className="mono">{target.email}{isSelf ? " (you)" : ""}</TableCell>
+                    <TableCell className="mono">
+                      {target.email}{isSelf ? " (you)" : ""}
+                      {target.is_platform_owner ? <Badge variant="live" className="ml-2">platform owner</Badge> : null}
+                    </TableCell>
                     <TableCell>{target.display_name ?? "—"}</TableCell>
                     <TableCell>
                       <Select

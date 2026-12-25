@@ -658,7 +658,7 @@ def test_test_endpoint_requires_link_then_sends(seeded_db, tg_client, monkeypatc
     owner = _owner(seeded_db)
     seeded_db.commit()
     fake = FakeTelegramClient()
-    monkeypatch.setattr("app.api.routes.telegram.get_telegram_client", lambda s: fake)
+    monkeypatch.setattr("app.api.routes.telegram.get_bot_client_for_user", lambda db, s, uid: fake)
 
     unlinked = client.post("/api/telegram/test", json={})
     assert unlinked.status_code == 200, unlinked.text
@@ -772,11 +772,11 @@ def test_scheduler_job_dispatch_sends(seeded_db, monkeypatch):
     db.commit()
     fake = FakeTelegramClient()
     monkeypatch.setattr("app.workers.scheduler.get_settings", lambda: settings, raising=False)
-    # Scheduler jobs build their own client from settings; patch the factory
-    # it imports lazily inside the job.
-    import app.services.telegram_client as client_module
+    # Scheduler dispatch resolves a per-account client via a factory;
+    # patch the resolver it imports lazily inside the job.
+    import app.services.telegram as telegram_service
 
-    monkeypatch.setattr(client_module, "get_telegram_client", lambda s: fake)
+    monkeypatch.setattr(telegram_service, "get_bot_client_for_user", lambda db, s, uid: fake)
     result = asyncio.run(telegram_dispatch_job(settings))
     assert result.get("sent") == 1
     assert fake.sent

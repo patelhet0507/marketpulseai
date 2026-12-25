@@ -9,7 +9,7 @@ from pydantic import BaseModel, EmailStr, Field
 
 from app.schemas.common import ORMBase
 
-RoleValue = Literal["OWNER", "ADMIN", "RESEARCHER", "VIEWER"]
+RoleValue = Literal["SUPERADMIN", "OWNER", "ADMIN", "RESEARCHER", "VIEWER"]
 ApiKeyScope = Literal["read", "research", "app:read", "app:write", "admin"]
 
 
@@ -51,6 +51,7 @@ class UserOut(ORMBase):
     email: str
     display_name: str | None = None
     role: str
+    is_platform_owner: bool = False
     is_active: bool
     is_verified: bool
     last_login_at: datetime | None = None

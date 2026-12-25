@@ -599,6 +599,8 @@ def admin_create_user(
     actor = db.get(User, ctx.user_id) if ctx.user_id else None
     actor_role = Role(actor.role) if actor else Role.OWNER
     target_role = Role(payload.role)
+    if target_role == Role.SUPERADMIN and not (actor is not None and actor.is_platform_owner):
+        raise HTTPException(status_code=403, detail="Only the platform owner can assign SUPERADMIN")
     if not can_manage_role(actor_role, target_role, actor_id=ctx.user_id):
         raise HTTPException(status_code=403, detail="Not permitted to assign that role")
     email = str(payload.email).strip().lower()
@@ -636,11 +638,18 @@ def admin_update_user(
         raise HTTPException(status_code=404, detail="User not found")
     actor = db.get(User, ctx.user_id) if ctx.user_id else None
     actor_role = Role(actor.role) if actor else Role.OWNER
-    if user.role == Role.OWNER.value and actor_role != Role.OWNER:
+    if user.role == Role.OWNER.value and actor_role not in (Role.OWNER, Role.SUPERADMIN):
         raise HTTPException(status_code=403, detail="Owner account cannot be modified by non-owners")
     changes = payload.model_dump(exclude_unset=True)
+    # Platform-owner protection: the designated owner account can never be
+    # demoted or deactivated through the API (bootstrap/CLI only).
+    if getattr(user, "is_platform_owner", False):
+        if ("role" in changes and changes["role"] is not None and changes["role"] != user.role) or changes.get("is_active") is False:
+            raise HTTPException(status_code=400, detail="The platform owner account is permanent and cannot be demoted or deactivated")
     if "role" in changes and changes["role"] is not None:
         target_role = Role(changes["role"])
+        if target_role == Role.SUPERADMIN and not (actor is not None and actor.is_platform_owner):
+            raise HTTPException(status_code=403, detail="Only the platform owner can assign SUPERADMIN")
         if not can_manage_role(actor_role, target_role, actor_id=ctx.user_id, target_id=user.id):
             raise HTTPException(status_code=403, detail="Not permitted to assign that role")
         old_role = user.role
@@ -686,7 +695,7 @@ def admin_issue_reset_token(
         raise HTTPException(status_code=404, detail="User not found")
     actor = db.get(User, ctx.user_id) if ctx.user_id else None
     actor_role = Role(actor.role) if actor else Role.OWNER
-    if user.role == Role.OWNER.value and actor_role != Role.OWNER:
+    if user.role in (Role.OWNER.value, Role.SUPERADMIN.value) and actor_role not in (Role.OWNER, Role.SUPERADMIN):
         raise HTTPException(status_code=403, detail="Owner account cannot be recovered by non-owners")
     token = create_reset_token(db, settings, user, requested_by=ctx.actor, request=request)
     return {

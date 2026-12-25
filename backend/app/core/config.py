@@ -56,6 +56,16 @@ class Settings(BaseSettings):
     # Required in production. In development/test an ephemeral random key is
     # generated per process so tokens do not survive restarts.
     auth_secret_key: str = ""
+    # Fernet key (urlsafe base64, 32 bytes) encrypting per-account provider
+    # credentials + personal telegram bot tokens at rest. Generate with:
+    # python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+    # If unset, a key is derived from AUTH_SECRET_KEY (set it explicitly in
+    # production so credentials survive secret rotation planning).
+    credential_encryption_key: str = ""
+    # When set, the existing account with this email is promoted to
+    # platform owner + SUPERADMIN at startup (idempotent, never creates a
+    # user). Set to the operator's registered email in production.
+    platform_owner_email: str = ""
     auth_issuer: str = "marketpulse-ai"
     auth_audience: str = "marketpulse-ai-api"
     access_token_ttl_seconds: int = 900

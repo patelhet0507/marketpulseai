@@ -42,9 +42,11 @@ class TelegramPreferenceUpdate(BaseModel):
 class TelegramStatusOut(BaseModel):
     configured: bool
     mode: str
-    # One common bot (single server-side token) serves every account.
+    # The platform bot is shared; accounts may instead connect their OWN bot.
     shared_bot: bool = True
     bot_username: str | None = None
+    personal_bot_configured: bool = False
+    using_platform_bot: bool = True
     linked: bool
     username: str | None = None
     linked_at: datetime | None = None
@@ -71,6 +73,18 @@ class TelegramDeliveryOut(ORMBase):
     scheduled_for: datetime
     sent_at: datetime | None = None
     created_at: datetime
+
+
+class TelegramBotTokenIn(BaseModel):
+    token: str = Field(min_length=10, max_length=256)
+
+
+class TelegramBotTokenOut(BaseModel):
+    personal_configured: bool
+    bot_username: str | None = None
+    using_platform_bot: bool = True
+    # Returned once, only when a personal webhook secret was generated.
+    webhook_secret: str | None = None
 
 
 class TelegramTestOut(BaseModel):

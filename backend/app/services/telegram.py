@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.security import constant_time_equal, hash_token
 from app.db.base import utcnow
-from app.models.telegram import TelegramLink, TelegramLinkCode, TelegramPreference
+from app.models.telegram import TelegramBotConfig, TelegramLink, TelegramLinkCode, TelegramPreference
 
 CATEGORIES = ("market", "news", "research", "health", "briefings")
 LINK_CODE_TTL_MINUTES = 10
@@ -170,6 +170,43 @@ def unlink_chat(db: Session, chat_id: str) -> int:
 
 def _aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+# --------------------------------------------------------------------------- #
+# Per-account personal bots (encrypted tokens, independent of platform bot)
+# --------------------------------------------------------------------------- #
+
+
+def get_telegram_bot_config(db: Session, user_id: str) -> TelegramBotConfig | None:
+    row = db.scalar(select(TelegramBotConfig).where(TelegramBotConfig.user_id == user_id))
+    if row is not None and row.status == "active":
+        return row
+    return None
+
+
+def resolve_telegram_token(db: Session, settings: Settings, user_id: str | None) -> str | None:
+    """Personal bot token for this account, else the platform bot token.
+
+    Resolution is strictly per-account: another account's personal token
+    is never consulted.
+    """
+    if user_id:
+        config = get_telegram_bot_config(db, user_id)
+        if config is not None:
+            from app.services.credentials import decrypt_credential
+
+            try:
+                return decrypt_credential(settings, config.encrypted_token)
+            except ValueError:
+                return None
+    return settings.telegram_bot_token or None
+
+
+def get_bot_client_for_user(db: Session, settings: Settings, user_id: str | None):
+    from app.services.telegram_client import HttpxTelegramClient
+
+    token = resolve_telegram_token(db, settings, user_id)
+    return HttpxTelegramClient(settings, token_override=token)
 
 
 # --------------------------------------------------------------------------- #

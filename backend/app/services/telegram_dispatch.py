@@ -200,7 +200,10 @@ _TRIGGER_CATEGORY = {
 def enqueue_for_notification(db: Session, settings: Settings, notification: Notification) -> TelegramDelivery | None:
     """Bridge an existing in-app notification into the Telegram queue."""
     if not settings.telegram_configured:
-        return None
+        from app.services.telegram import get_telegram_bot_config
+
+        if get_telegram_bot_config(db, notification.user_id) is None:
+            return None
     trigger = str((notification.meta or {}).get("trigger") or "event")
     category = _TRIGGER_CATEGORY.get(trigger, "system")
     return enqueue_alert(
@@ -230,9 +233,15 @@ async def process_pending(
     limit: int = 20,
     user_id: str | None = None,
 ) -> dict:
-    """Send due pending deliveries; persist every attempt outcome."""
+    """Send due pending deliveries; persist every attempt outcome.
+
+    ``client`` may be a single client or a ``factory(user_id) -> client``
+    callable (used by the scheduler so each account's deliveries go out
+    through that account's own bot token).
+    """
     counts = {"sent": 0, "failed": 0, "deferred": 0, "suppressed": 0}
-    if not settings.telegram_configured and getattr(client, "configured", True) is False:
+    is_factory = callable(client) and not hasattr(client, "send_message")
+    if not is_factory and not settings.telegram_configured and getattr(client, "configured", True) is False:
         return {**counts, "skipped": "telegram not configured"}
     now = utcnow()
     query = (
@@ -253,10 +262,11 @@ async def process_pending(
             db.flush()
             continue
         text = f"<b>{esc(row.title)}</b>\n\n{esc(row.body)}\n\n<i>{esc(FOOTER)}</i>"
+        user_client = client(row.user_id) if is_factory else client
         try:
             message_id = None
             for chunk in split_message(text):
-                sent = await client.send_message(link.chat_id, chunk)
+                sent = await user_client.send_message(link.chat_id, chunk)
                 if message_id is None:
                     message_id = str(sent.get("message_id") or "") or None
             row.status = "sent"

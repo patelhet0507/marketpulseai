@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -87,6 +87,27 @@ def ensure_bootstrap_owner(db: Session) -> User:
         )
         db.add(user)
         db.flush()
+    return user
+
+
+def promote_platform_owner(db: Session, email: str) -> User | None:
+    """Idempotently promote the EXISTING account with this email to platform
+    owner + SUPERADMIN. Never creates a user; returns None if not found.
+
+    Re-running is safe: same user, same id, no duplicates, data preserved.
+    Intended to be run by an operator via the CLI (``promote-owner``),
+    never exposed as an HTTP endpoint.
+    """
+    normalized = str(email or "").strip().lower()
+    if not normalized:
+        return None
+    user = db.scalar(select(User).where(func.lower(User.email) == normalized))
+    if user is None:
+        return None
+    user.role = Role.SUPERADMIN.value
+    user.is_platform_owner = True
+    user.is_active = True
+    db.flush()
     return user
 
 

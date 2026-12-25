@@ -112,15 +112,34 @@ async def price_job(settings: Settings) -> dict:
 
 
 async def telegram_dispatch_job(settings: Settings) -> dict:
-    if not settings.telegram_configured:
-        return {"skipped": True, "reason": "TELEGRAM_BOT_TOKEN is not configured"}
-    from app.services.telegram_client import TelegramError, get_telegram_client
+    from app.services.telegram import get_bot_client_for_user
+    from app.services.telegram_client import TelegramError
     from app.services.telegram_dispatch import process_pending
 
     db = SessionLocal()
     try:
-        client = get_telegram_client(settings)
-        return await process_pending(db, settings, client, limit=20)
+        if not settings.telegram_configured:
+            # Personal bots may still exist; only skip when none do (or the
+            # schema is not there yet, which also means nothing to send).
+            try:
+                from sqlalchemy import func, select
+
+                from app.models.telegram import TelegramBotConfig
+
+                has_personal = db.scalar(
+                    select(func.count()).select_from(TelegramBotConfig).where(TelegramBotConfig.status == "active")
+                )
+            except Exception:
+                db.rollback()
+                has_personal = 0
+            if not has_personal:
+                return {"skipped": True, "reason": "no telegram bot configured for any account"}
+        # Per-account resolution: each delivery is sent through its owner's
+        # personal bot token when configured, else the platform bot.
+        def _client_for_user(user_id: str):
+            return get_bot_client_for_user(db, settings, user_id)
+
+        return await process_pending(db, settings, _client_for_user, limit=20)
     except TelegramError as exc:
         logger.warning("Telegram dispatch job failed: %s", sanitize_error(exc))
         db.rollback()

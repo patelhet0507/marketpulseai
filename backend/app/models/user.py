@@ -24,6 +24,10 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     display_name: Mapped[str | None] = mapped_column(String(128))
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="VIEWER")
+    # Permanent platform-owner designation (separate from role/profile).
+    # Set only by the idempotent bootstrap (CLI promote-owner); the API
+    # cannot demote or deactivate a platform owner.
+    is_platform_owner: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -32,6 +36,29 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deactivated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ProviderCredential(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """One account's encrypted third-party provider credential.
+
+    Plaintext is never stored or returned by the API (masked hint only).
+    Unique per (user, provider, label) so two accounts can configure the
+    same provider completely independently.
+    """
+
+    __tablename__ = "provider_credentials"
+    __table_args__ = (
+        UniqueConstraint("user_id", "provider", "label", name="uq_provider_credentials_user_provider_label"),
+        Index("ix_provider_credentials_user_provider", "user_id", "provider"),
+    )
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)  # alpha_vantage|finnhub|openai|...
+    label: Mapped[str] = mapped_column(String(128), nullable=False, default="default")
+    encrypted_value: Mapped[str] = mapped_column(Text, nullable=False)
+    masked_hint: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")  # active|disabled
+    last_validated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class RefreshToken(UUIDPrimaryKeyMixin, TimestampMixin, Base):

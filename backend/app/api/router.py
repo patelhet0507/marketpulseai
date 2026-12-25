@@ -7,6 +7,7 @@ from app.api.routes import (
     alerts,
     auth,
     backtests,
+    credentials,
     data_quality,
     events,
     health,
@@ -39,4 +40,5 @@ api_router.include_router(ml.router)
 api_router.include_router(sources.router)
 api_router.include_router(sources.ingestion_router)
 api_router.include_router(telegram.router)
+api_router.include_router(credentials.router)
 api_router.include_router(user.router)

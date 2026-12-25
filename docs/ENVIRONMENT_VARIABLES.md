@@ -40,6 +40,8 @@ must live in a secret manager / gitignored `.env`.
 | Variable | Default | Required (prod) | Secret | Description |
 |---|---|---|---|---|
 | `AUTH_SECRET_KEY` | empty (ephemeral dev key) | **Yes** (>=32 chars) | **Yes** | HS256 signing key for access/refresh JWTs and CSRF tokens; rotating invalidates all sessions |
+| `CREDENTIAL_ENCRYPTION_KEY` | empty (derived from `AUTH_SECRET_KEY`) | **Yes** in production | **Yes** | Fernet key encrypting per-account provider credentials and personal Telegram bot tokens at rest; rotating makes stored credentials undecryptable |
+| `PLATFORM_OWNER_EMAIL` | empty | No | — | Existing account email promoted to platform owner + SUPERADMIN at startup (idempotent; never creates an account) |
 | `AUTH_ISSUER` | `marketpulse-ai` | No | — | JWT `iss` claim |
 | `AUTH_AUDIENCE` | `marketpulse-ai-api` | No | — | JWT `aud` claim |
 | `ACCESS_TOKEN_TTL_SECONDS` | `900` | No | — | Access JWT lifetime (15 min) |

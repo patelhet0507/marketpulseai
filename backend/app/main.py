@@ -54,6 +54,18 @@ async def lifespan(app: FastAPI):
             with SessionLocal() as session:
                 ensure_bootstrap_owner(session)
                 session.commit()
+        # Idempotent platform-owner bootstrap: when PLATFORM_OWNER_EMAIL is
+        # set, the EXISTING account with that email is promoted (role
+        # SUPERADMIN + is_platform_owner) on every boot. Never creates a
+        # user; no-op when unset or the account does not exist yet.
+        if settings.platform_owner_email and not missing:
+            from app.services.auth import promote_platform_owner
+
+            with SessionLocal() as session:
+                promoted = promote_platform_owner(session, settings.platform_owner_email)
+                session.commit()
+                if promoted is not None:
+                    logger.info("Platform owner bootstrap: %s is SUPERADMIN", promoted.email)
     except RuntimeError:
         raise
     except Exception as exc:  # pragma: no cover - runtime dependent
