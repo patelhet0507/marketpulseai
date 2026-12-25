@@ -67,6 +67,8 @@ export default function SettingsPage() {
   const [credLabel, setCredLabel] = useState("default");
   const [credValue, setCredValue] = useState("");
   const [credBusy, setCredBusy] = useState(false);
+  const [showCredValue, setCredValueVisible] = useState(false);
+  const [copiedCred, setCopiedCred] = useState<string | null>(null);
 
   const saveKey = () => {
     setStoredApiKey(apiKey.trim());
@@ -197,6 +199,7 @@ export default function SettingsPage() {
               setActionError(null);
               try {
                 await api.post("/credentials", { provider: credProvider, label: credLabel.trim() || "default", value: credValue });
+                setCopiedCred(credValue);
                 setCredValue("");
                 refetchCredentials();
               } catch (err) {
@@ -218,8 +221,27 @@ export default function SettingsPage() {
             </div>
             <div>
               <Label htmlFor="cred-value">API key</Label>
-              <Input id="cred-value" type="password" autoComplete="off" required value={credValue} onChange={(event) => setCredValue(event.target.value)} placeholder="Paste your key (encrypted, never shown again)" />
+              <Input id="cred-value" type="text" autoComplete="off" required value={credValue} onChange={(event) => setCredValue(event.target.value)} placeholder="Enter your API key" />
             </div>
+            {copiedCred && (
+              <div className="flex items-center gap-2 bg-bull/5 rounded-lg border border-bull/20 p-3 mt-2">
+                <div className="flex-1">
+                  <p className="text-[10px] font-semibold text-muted">Your new API key:</p>
+                  <div className="flex items-center gap-2 mt-1">
+                    <Input value={copiedCred} readOnly className="w-full" />
+                    <Button size="sm" onClick={() => { navigator.clipboard.writeText(copiedCred ?? ""); setCopiedCred(null); }}>
+                      Copy
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => setCopiedCred(null)}>
+                      Done
+                    </Button>
+                  </div>
+                  <p className="mt-1 text-[10px] text-muted">
+                    Save this key now — it will not be shown again.
+                  </p>
+                </div>
+              </div>
+            )}
             <div className="flex items-end">
               <Button type="submit" size="sm" disabled={credBusy || !credValue.trim()}>
                 <Save className="h-3.5 w-3.5" /> Save for my account
