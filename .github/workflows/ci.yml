@@ -22,19 +22,18 @@ jobs:
       run:
         working-directory: backend
     steps:
-      # NOTE: actions/checkout fails in this environment (every run dies in
-      # that step while a manual git clone succeeds), so fetch manually.
-      - name: Checkout repository (manual git fetch)
+      # NOTE: actions/checkout (v4/v5) and git-init+fetch fail in this
+      # environment, while a plain depth-1 clone into the workspace works
+      # (verified by probe workflows), so clone manually.
+      - name: Checkout repository (manual git clone)
         working-directory: ${{ github.workspace }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -e
-          git init -q .
-          git remote add origin "https://github.com/${{ github.repository }}.git"
-          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
-          git -c http.extraHeader="AUTHORIZATION: basic $auth" fetch -q --depth=1 origin "${{ github.sha }}"
-          git checkout -q FETCH_HEAD
+          git clone -q --depth=1 "https://github.com/${{ github.repository }}.git" .
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch -q --depth=1 origin "refs/pull/${{ github.event.pull_request.number }}/head"
+            git checkout -q FETCH_HEAD
+          fi
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -56,19 +55,18 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      # NOTE: actions/checkout fails in this environment (every run dies in
-      # that step while a manual git clone succeeds), so fetch manually.
-      - name: Checkout repository (manual git fetch)
+      # NOTE: actions/checkout (v4/v5) and git-init+fetch fail in this
+      # environment, while a plain depth-1 clone into the workspace works
+      # (verified by probe workflows), so clone manually.
+      - name: Checkout repository (manual git clone)
         working-directory: ${{ github.workspace }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -e
-          git init -q .
-          git remote add origin "https://github.com/${{ github.repository }}.git"
-          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
-          git -c http.extraHeader="AUTHORIZATION: basic $auth" fetch -q --depth=1 origin "${{ github.sha }}"
-          git checkout -q FETCH_HEAD
+          git clone -q --depth=1 "https://github.com/${{ github.repository }}.git" .
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch -q --depth=1 origin "refs/pull/${{ github.event.pull_request.number }}/head"
+            git checkout -q FETCH_HEAD
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -92,19 +90,18 @@ jobs:
       run:
         working-directory: backend
     steps:
-      # NOTE: actions/checkout fails in this environment (every run dies in
-      # that step while a manual git clone succeeds), so fetch manually.
-      - name: Checkout repository (manual git fetch)
+      # NOTE: actions/checkout (v4/v5) and git-init+fetch fail in this
+      # environment, while a plain depth-1 clone into the workspace works
+      # (verified by probe workflows), so clone manually.
+      - name: Checkout repository (manual git clone)
         working-directory: ${{ github.workspace }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -e
-          git init -q .
-          git remote add origin "https://github.com/${{ github.repository }}.git"
-          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
-          git -c http.extraHeader="AUTHORIZATION: basic $auth" fetch -q --depth=1 origin "${{ github.sha }}"
-          git checkout -q FETCH_HEAD
+          git clone -q --depth=1 "https://github.com/${{ github.repository }}.git" .
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch -q --depth=1 origin "refs/pull/${{ github.event.pull_request.number }}/head"
+            git checkout -q FETCH_HEAD
+          fi
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -136,19 +133,18 @@ jobs:
     name: Advisory dependency checks (non-blocking)
     runs-on: ubuntu-latest
     steps:
-      # NOTE: actions/checkout fails in this environment (every run dies in
-      # that step while a manual git clone succeeds), so fetch manually.
-      - name: Checkout repository (manual git fetch)
+      # NOTE: actions/checkout (v4/v5) and git-init+fetch fail in this
+      # environment, while a plain depth-1 clone into the workspace works
+      # (verified by probe workflows), so clone manually.
+      - name: Checkout repository (manual git clone)
         working-directory: ${{ github.workspace }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -e
-          git init -q .
-          git remote add origin "https://github.com/${{ github.repository }}.git"
-          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
-          git -c http.extraHeader="AUTHORIZATION: basic $auth" fetch -q --depth=1 origin "${{ github.sha }}"
-          git checkout -q FETCH_HEAD
+          git clone -q --depth=1 "https://github.com/${{ github.repository }}.git" .
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch -q --depth=1 origin "refs/pull/${{ github.event.pull_request.number }}/head"
+            git checkout -q FETCH_HEAD
+          fi
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -169,19 +165,18 @@ jobs:
     name: Docker build validation (no push)
     runs-on: ubuntu-latest
     steps:
-      # NOTE: actions/checkout fails in this environment (every run dies in
-      # that step while a manual git clone succeeds), so fetch manually.
-      - name: Checkout repository (manual git fetch)
+      # NOTE: actions/checkout (v4/v5) and git-init+fetch fail in this
+      # environment, while a plain depth-1 clone into the workspace works
+      # (verified by probe workflows), so clone manually.
+      - name: Checkout repository (manual git clone)
         working-directory: ${{ github.workspace }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -e
-          git init -q .
-          git remote add origin "https://github.com/${{ github.repository }}.git"
-          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
-          git -c http.extraHeader="AUTHORIZATION: basic $auth" fetch -q --depth=1 origin "${{ github.sha }}"
-          git checkout -q FETCH_HEAD
+          git clone -q --depth=1 "https://github.com/${{ github.repository }}.git" .
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch -q --depth=1 origin "refs/pull/${{ github.event.pull_request.number }}/head"
+            git checkout -q FETCH_HEAD
+          fi
       - uses: docker/setup-buildx-action@v3
       - name: Validate backend image build
         uses: docker/build-push-action@v6
