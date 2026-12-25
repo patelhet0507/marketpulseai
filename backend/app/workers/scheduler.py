@@ -6,25 +6,43 @@ Jobs:
 - expire_worker_leases (Colab lease cleanup)
 - evaluate_alerts (in-app alert refresh)
 - scheduler_heartbeat (lease renewal + job recovery)
+- telegram_dispatch (per-user Telegram deliveries via platform bot or personal bot)
+- telegram_market_scan (Indian market price/quality scans)
+- telegram_briefings (daily/weekly digests)
+- telegram_poll (local-dev polling mode only; NOT scheduled in webhook mode)
 
 Duplicate protection uses a single-row DB lease, so two scheduler processes
 cannot run the same tasks concurrently. Timezone is UTC throughout.
+
+Session discipline:
+- Every job opens its own SessionLocal and closes it in a ``finally`` block.
+- Sessions are held for the shortest possible time; no DB session is held
+  across external API calls (Telegram, market data providers, etc.).
+- ``SafeSession`` is preferred for short read/write transactions.
+- Connection pool exhaustion is retried with exponential backoff.
 """
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import select, text, update
+from sqlalchemy.exc import IntegrityError, TimeoutError as SATimeoutError
 
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger, log_event
 from app.db.base import utcnow
-from app.db.session import SessionLocal
+from app.db.session import (
+    SessionLocal,
+    SafeSession,
+    engine,
+    pool_checkout_timeout_retry,
+    pool_status,
+)
 from app.models.market import Instrument
 from app.models.operations import JobExecution, SchedulerLease
 from app.models.sources import Source
@@ -49,8 +67,7 @@ def _aware(value: datetime | None) -> datetime | None:
 async def collect_job(settings: Settings) -> dict:
     from app.services.ingestion import IngestionService
 
-    db = SessionLocal()
-    try:
+    with SafeSession(settings) as db:
         service = IngestionService(db, settings)
         sources = db.scalars(select(Source).where(Source.enabled.is_(True))).all()
         runs = []
@@ -58,11 +75,18 @@ async def collect_job(settings: Settings) -> dict:
             try:
                 since = datetime.now(timezone.utc) - timedelta(hours=3)
                 run = await service.run_source(source, since=since, limit=50, commit=True, force=False)
-                runs.append({"source": source.key, "status": run.status, "outcome": run.outcome,
-                             "documents_ingested": run.documents_ingested, "errors": run.errors})
-                log_event(logger, 20, "Scheduled collection finished", component="ingestion",
-                          status=run.status, provider=source.key,
-                          records_processed=run.documents_ingested, records_rejected=run.errors)
+                runs.append({
+                    "source": source.key,
+                    "status": run.status,
+                    "outcome": run.outcome,
+                    "documents_ingested": run.documents_ingested,
+                    "errors": run.errors,
+                })
+                log_event(
+                    logger, 20, "Scheduled collection finished", component="ingestion",
+                    status=run.status, provider=source.key,
+                    records_processed=run.documents_ingested, records_rejected=run.errors,
+                )
             except Exception:
                 logger.exception("Scheduled collection failed for %s", source.key)
                 db.rollback()
@@ -70,20 +94,16 @@ async def collect_job(settings: Settings) -> dict:
         return {
             "records_processed": sum(r.get("documents_ingested", 0) for r in runs),
             "records_rejected": sum(r.get("errors", 0) for r in runs),
-            "sources": len(runs), "runs": runs,
+            "sources": len(runs),
+            "runs": runs,
         }
-    finally:
-        db.close()
 
 
 async def evaluate_job(settings: Settings) -> dict:
-    db = SessionLocal()
-    try:
+    with SafeSession(settings) as db:
         result = OutcomeService(db, settings).evaluate_pending(limit=200)
         logger.info("Outcome evaluation: %s", result)
         return result if isinstance(result, dict) else {"result": str(result)}
-    finally:
-        db.close()
 
 
 async def price_job(settings: Settings) -> dict:
@@ -91,8 +111,7 @@ async def price_job(settings: Settings) -> dict:
         return {"skipped": True, "reason": "ENABLE_YAHOO_PRICES is false"}
     from app.services.market_data import PriceIngestionService
 
-    db = SessionLocal()
-    try:
+    with SafeSession(settings) as db:
         instrument_ids = db.scalars(select(WatchlistItem.instrument_id).distinct()).all()
         instruments = db.scalars(
             select(Instrument).where(Instrument.id.in_(instrument_ids)).limit(20)
@@ -107,8 +126,6 @@ async def price_job(settings: Settings) -> dict:
                 logger.warning("Price refresh failed for %s: %s", instrument.ticker, exc)
                 db.rollback()
         return {"records_processed": processed}
-    finally:
-        db.close()
 
 
 async def telegram_dispatch_job(settings: Settings) -> dict:
@@ -116,43 +133,38 @@ async def telegram_dispatch_job(settings: Settings) -> dict:
     from app.services.telegram_client import TelegramError
     from app.services.telegram_dispatch import process_pending
 
-    db = SessionLocal()
-    try:
-        if not settings.telegram_configured:
-            # Personal bots may still exist; only skip when none do (or the
-            # schema is not there yet, which also means nothing to send).
-            try:
-                from sqlalchemy import func, select
+    with SafeSession(settings) as db:
+        try:
+            if not settings.telegram_configured:
+                try:
+                    from sqlalchemy import func
+                    from app.models.telegram import TelegramBotConfig
 
-                from app.models.telegram import TelegramBotConfig
+                    has_personal = db.scalar(
+                        select(func.count()).select_from(TelegramBotConfig).where(TelegramBotConfig.status == "active")
+                    )
+                except Exception:
+                    db.rollback()
+                    has_personal = 0
+                if not has_personal:
+                    return {"skipped": True, "reason": "no telegram bot configured for any account"}
 
-                has_personal = db.scalar(
-                    select(func.count()).select_from(TelegramBotConfig).where(TelegramBotConfig.status == "active")
-                )
-            except Exception:
-                db.rollback()
-                has_personal = 0
-            if not has_personal:
-                return {"skipped": True, "reason": "no telegram bot configured for any account"}
-        # Per-account resolution: each delivery is sent through its owner's
-        # personal bot token when configured, else the platform bot.
-        def _client_for_user(user_id: str):
-            return get_bot_client_for_user(db, settings, user_id)
+            # Per-account resolution: each delivery is sent through its owner's
+            # personal bot token when configured, else the platform bot.
+            def _client_for_user(user_id: str):
+                return get_bot_client_for_user(db, settings, user_id)
 
-        result = await process_pending(db, settings, _client_for_user, limit=20)
-        # Centralized group stream via the platform bot (all priorities).
-        if (settings.telegram_group_chat_id or "").strip() and settings.telegram_configured:
-            from app.services.telegram_client import get_telegram_client
-            from app.services.telegram_dispatch import process_group_pending
+            result = await process_pending(db, settings, _client_for_user, limit=20)
+            # Centralized group stream via the platform bot (all priorities).
+            if (settings.telegram_group_chat_id or "").strip() and settings.telegram_configured:
+                from app.services.telegram_client import get_telegram_client
+                from app.services.telegram_dispatch import process_group_pending
 
-            result["group"] = await process_group_pending(db, settings, get_telegram_client(settings), limit=20)
-        return result
-    except TelegramError as exc:
-        logger.warning("Telegram dispatch job failed: %s", sanitize_error(exc))
-        db.rollback()
-        return {"skipped": True, "error": sanitize_error(exc)}
-    finally:
-        db.close()
+                result["group"] = await process_group_pending(db, settings, get_telegram_client(settings), limit=20)
+            return result
+        except TelegramError as exc:
+            logger.warning("Telegram dispatch job failed: %s", sanitize_error(exc))
+            return {"skipped": True, "error": sanitize_error(exc)}
 
 
 async def telegram_market_scan_job(settings: Settings) -> dict:
@@ -160,11 +172,8 @@ async def telegram_market_scan_job(settings: Settings) -> dict:
         return {"skipped": True, "reason": "TELEGRAM_BOT_TOKEN is not configured"}
     from app.services.telegram_dispatch import scan_market_movements
 
-    db = SessionLocal()
-    try:
+    with SafeSession(settings) as db:
         return scan_market_movements(db, settings)
-    finally:
-        db.close()
 
 
 async def telegram_briefings_job(settings: Settings) -> dict:
@@ -172,18 +181,20 @@ async def telegram_briefings_job(settings: Settings) -> dict:
         return {"skipped": True, "reason": "TELEGRAM_BOT_TOKEN is not configured"}
     from app.services.telegram_dispatch import run_briefings
 
-    db = SessionLocal()
-    try:
+    with SafeSession(settings) as db:
         return run_briefings(db, settings)
-    finally:
-        db.close()
 
 
 _poll_offset: int | None = None
 
 
 async def telegram_poll_job(settings: Settings) -> dict:
-    """Local-development polling mode (production should use the webhook)."""
+    """Local-development polling mode (production should use the webhook).
+
+    This job is only registered when ``TELEGRAM_MODE=polling``. In webhook
+    mode it is never scheduled, so it never makes Telegram API calls or
+    holds DB connections.
+    """
     global _poll_offset
     if not settings.telegram_configured:
         return {"skipped": True, "reason": "TELEGRAM_BOT_TOKEN is not configured"}
@@ -192,33 +203,29 @@ async def telegram_poll_job(settings: Settings) -> dict:
     from app.services.telegram_client import TelegramError, get_telegram_client
     from app.services.telegram_commands import handle_update
 
-    db = SessionLocal()
-    try:
-        client = get_telegram_client(settings)
-        updates = await client.get_updates(offset=_poll_offset, timeout=0)
-        for update in updates:
-            update_id = update.get("update_id")
-            if isinstance(update_id, int):
-                _poll_offset = update_id + 1
-            try:
-                await handle_update(db, settings, client, update)
-                db.commit()
-            except TelegramError:
-                db.rollback()
-                logger.warning("Telegram poll reply failed for update %s", update_id)
-        return {"updates": len(updates)}
-    except TelegramError as exc:
-        logger.warning("Telegram polling failed: %s", sanitize_error(exc))
-        db.rollback()
-        return {"skipped": True, "error": sanitize_error(exc)}
-    finally:
-        db.close()
+    with SafeSession(settings) as db:
+        try:
+            client = get_telegram_client(settings)
+            updates = await client.get_updates(offset=_poll_offset, timeout=0)
+            for update in updates:
+                update_id = update.get("update_id")
+                if isinstance(update_id, int):
+                    _poll_offset = update_id + 1
+                try:
+                    await handle_update(db, settings, client, update)
+                    db.commit()
+                except TelegramError:
+                    db.rollback()
+                    logger.warning("Telegram poll reply failed for update %s", update_id)
+            return {"updates": len(updates)}
+        except TelegramError as exc:
+            logger.warning("Telegram polling failed: %s", sanitize_error(exc))
+            return {"skipped": True, "error": sanitize_error(exc)}
 
 
 async def retry_due_job(settings: Settings) -> dict:
     """Re-run due retries using the registered handler for each job name."""
-    db = SessionLocal()
-    try:
+    with SafeSession(settings) as db:
         reliability = JobReliabilityService(db, settings, host_id=_host_id)
         due = reliability.due_retries(limit=20)
         executed = 0
@@ -256,28 +263,22 @@ async def retry_due_job(settings: Settings) -> dict:
             )
             executed += 1
         return {"records_processed": executed, "retries_executed": executed}
-    finally:
-        db.close()
 
 
 async def expire_worker_leases_job(settings: Settings) -> dict:
     from app.services.colab import ColabService
 
-    db = SessionLocal()
-    try:
+    with SafeSession(settings) as db:
         expired = ColabService(db, settings)._expire_leases()
         if expired:
             db.commit()
             log_event(logger, 30, "Expired Colab job leases returned to queue", component="workers",
                       status="warning", expired_leases=expired)
         return {"records_processed": expired, "expired_leases": expired}
-    finally:
-        db.close()
 
 
 async def evaluate_alerts_job(settings: Settings) -> dict:
-    db = SessionLocal()
-    try:
+    with SafeSession(settings) as db:
         from app.services.health import check_database, check_migrations
 
         db_health, _ = check_database(db, settings)
@@ -289,19 +290,14 @@ async def evaluate_alerts_job(settings: Settings) -> dict:
             migration_ok=bool(migration_health and migration_health.state == "HEALTHY"),
         )
         return {"records_processed": len(alerts), "active_alerts": len(alerts)}
-    finally:
-        db.close()
 
 
 async def scheduler_heartbeat_job(settings: Settings) -> dict:
-    db = SessionLocal()
-    try:
+    with SafeSession(settings) as db:
         acquire_or_renew_lease(db, settings)
         recovered = JobReliabilityService(db, settings, host_id=_host_id).recover_stale_jobs()
         _startup_info["stale_recovered"] += recovered
         return {"records_processed": recovered}
-    finally:
-        db.close()
 
 
 # Handler registry used both by APScheduler and by retry recovery after restarts.
@@ -407,8 +403,9 @@ def acquire_or_renew_lease(db: Any, settings: Settings) -> bool:
 def _wrapped(job_name: str):
     async def _run(settings: Settings | None = None):
         settings = settings or get_settings()
-        db = SessionLocal()
-        try:
+        # Use SafeSession so the session is always closed, even if the job
+        # raises or the lease check fails.
+        with SafeSession(settings) as db:
             # Revalidate ownership before every task, not only at startup. If
             # the heartbeat missed its renewal window, fail closed and let the
             # current lease owner continue without duplicate scheduled work.
@@ -436,8 +433,6 @@ def _wrapped(job_name: str):
             stats["last_status"] = result.execution.status
             stats["last_run_at"] = utcnow().isoformat()
             return result.outcome
-        finally:
-            db.close()
     return _run
 
 

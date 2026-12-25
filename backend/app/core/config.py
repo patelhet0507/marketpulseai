@@ -110,12 +110,12 @@ class Settings(BaseSettings):
         return self
 
     echo_sql: bool = False
-    db_pool_size: int = 3
-    db_max_overflow: int = 2
-    db_pool_timeout: int = 30
+    db_pool_size: int = 10
+    db_max_overflow: int = 10
+    db_pool_timeout: int = 10
     db_pool_recycle: int = 1800
     db_connect_timeout: int = 10
-    db_idle_in_transaction_seconds: int = 300
+    db_idle_in_transaction_seconds: int = 60
     db_statement_timeout_ms: int | None = None
 
     # Logging

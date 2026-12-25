@@ -27,6 +27,7 @@ from app.services.health import (
     check_workers,
 )
 from app.services.config_validation import build_config_report, build_database_diagnostic
+from app.db.session import pool_status
 
 router = APIRouter(tags=["health"])
 
@@ -132,3 +133,13 @@ def health_database_diagnostic(settings: SettingsDep):
     succeeds. Never returns passwords, full URLs, or credentials.
     """
     return build_database_diagnostic(settings, test_connection=True)
+
+
+@router.get("/health/pool", dependencies=[Depends(require_api_key)])
+def health_pool():
+    """Connection-pool status (no secrets).
+
+    Reports pool size, checked-in/out connections, overflow count, and
+    dialect/driver information. Safe to expose via HTTP health endpoints.
+    """
+    return pool_status()
