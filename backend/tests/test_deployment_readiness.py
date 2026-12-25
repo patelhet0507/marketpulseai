@@ -107,9 +107,40 @@ def test_postgres_connection_pool_and_timeouts_configured():
     assert captured["pool_timeout"] == 17
     assert captured["pool_recycle"] == 900
     assert captured["connect_args"]["connect_timeout"] == 6
-    assert "statement_timeout=20000" in captured["connect_args"]["options"]
-    # Settings are in seconds; the PostgreSQL GUC expects milliseconds.
-    assert "idle_in_transaction_session_timeout=300000" in captured["connect_args"]["options"]
+    # Timeouts must NOT go in the startup packet ("options"): pooled
+    # endpoints (Neon PgBouncer) may reject/hang on startup parameters.
+    assert captured["connect_args"] == {"connect_timeout": 6}
+    # They are applied via SET on connect instead; GUCs are milliseconds
+    # while the idle setting is expressed in seconds.
+    from app.db.session import _apply_pg_session_timeouts
+
+    executed: list[str] = []
+
+    class _Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, statement):
+            executed.append(statement)
+
+    class _Conn:
+        def cursor(self):
+            return _Cursor()
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+    _apply_pg_session_timeouts(_Conn(), statement_timeout_ms=20000, idle_in_transaction_seconds=300)
+    assert executed == [
+        "SET statement_timeout = 20000",
+        "SET idle_in_transaction_session_timeout = 300000",
+    ]
 
 
 def test_health_endpoints_and_readiness(client, db):

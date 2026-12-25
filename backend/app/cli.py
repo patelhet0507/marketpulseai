@@ -29,7 +29,7 @@ def _session_or_hint():
         db.execute(select(1))
     except OperationalError as exc:
         print(
-            f"Database connection/query failed ({exc.orig.__class__.__name__ if exc.orig else exc}). "
+            f"Database connection/query failed: {exc.orig!r} "
             "Check DATABASE_URL and that 'alembic upgrade head' has been run.",
             file=sys.stderr,
         )
