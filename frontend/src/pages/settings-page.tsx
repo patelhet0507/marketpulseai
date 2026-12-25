@@ -14,7 +14,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useApi } from "@/hooks/useApi";
 import { API_BASE_URL, ApiError, api, getStoredApiKey, setStoredApiKey } from "@/lib/api";
-import type { AuditLog, Page, Setting } from "@/lib/types";
+import type { AuditLog, Page, PersonalApiKey, Setting } from "@/lib/types";
 import { formatDateTime, titleCase } from "@/lib/utils";
 
 interface PublicSettings {
@@ -69,6 +69,7 @@ export default function SettingsPage() {
   const [credBusy, setCredBusy] = useState(false);
   const [showCredValue, setCredValueVisible] = useState(false);
   const [copiedCred, setCopiedCred] = useState<string | null>(null);
+  const [generatedApiKey, setGeneratedApiKey] = useState<string | null>(null);
 
   const saveKey = () => {
     setStoredApiKey(apiKey.trim());
@@ -246,7 +247,42 @@ export default function SettingsPage() {
               <Button type="submit" size="sm" disabled={credBusy || !credValue.trim()}>
                 <Save className="h-3.5 w-3.5" /> Save for my account
               </Button>
+              <Button type="button" size="sm" variant="outline" disabled={credBusy} onClick={async () => {
+                setCredBusy(true);
+                setActionError(null);
+                try {
+                  const created = await api.post<PersonalApiKey>("/auth/api-keys", {
+                    name: credLabel.trim() || "default",
+                  });
+                  setGeneratedApiKey(created.token ?? null);
+                } catch (err) {
+                  setActionError(err instanceof ApiError ? err.detail : String(err));
+                } finally {
+                  setCredBusy(false);
+                }
+              }}>
+                Generate API key
+              </Button>
             </div>
+            {generatedApiKey && (
+              <div className="flex items-center gap-2 bg-bull/5 rounded-lg border border-bull/20 p-3 mt-2">
+                <div className="flex-1">
+                  <p className="text-[10px] font-semibold text-muted">Your new API key:</p>
+                  <div className="flex items-center gap-2 mt-1">
+                    <Input value={generatedApiKey} readOnly className="w-full" />
+                    <Button size="sm" onClick={() => { navigator.clipboard.writeText(generatedApiKey ?? ""); setGeneratedApiKey(null); }}>
+                      Copy
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => setGeneratedApiKey(null)}>
+                      Done
+                    </Button>
+                  </div>
+                  <p className="mt-1 text-[10px] text-muted">
+                    Save this key now — it will not be shown again.
+                  </p>
+                </div>
+              </div>
+            )}
           </form>
           {!credentials?.length ? (
             <p className="text-xs text-muted">No provider keys saved for your account yet. Platform keys configured by the owner are never substituted into your account automatically.</p>

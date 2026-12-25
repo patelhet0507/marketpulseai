@@ -39,6 +39,7 @@ export function SecurityPanel() {
   const [keyScope, setKeyScope] = useState<(typeof KEY_SCOPES)[number]>("read");
   const [keyDays, setKeyDays] = useState(30);
   const [oneTimeSecret, setOneTimeSecret] = useState<string | null>(null);
+  const [oneTimeSecretCopied, setOneTimeSecretCopied] = useState(false);
   const [newUser, setNewUser] = useState({ email: "", display_name: "", password: "", role: "VIEWER" as Role });
 
   const sessions = useApi(() => api.get<UserSessionInfo[]>("/auth/sessions"), []);
@@ -85,7 +86,18 @@ export function SecurityPanel() {
         <div className="mb-3 rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-xs">
           <p className="font-medium text-ink">One-time secret — copy it now; it will not be shown again</p>
           <code className="mono mt-1 block break-all text-ink">{oneTimeSecret}</code>
-          <Button size="sm" variant="ghost" className="mt-1" onClick={() => setOneTimeSecret(null)}>Dismiss</Button>
+          <div className="mt-1 flex gap-1">
+            <Button
+              size="sm"
+              onClick={async () => {
+                await navigator.clipboard.writeText(oneTimeSecret);
+                setOneTimeSecretCopied(true);
+              }}
+            >
+              {oneTimeSecretCopied ? "Copied" : "Copy"}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => { setOneTimeSecret(null); setOneTimeSecretCopied(false); }}>Dismiss</Button>
+          </div>
         </div>
       ) : null}
 
