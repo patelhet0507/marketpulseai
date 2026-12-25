@@ -258,3 +258,13 @@ def test_production_configuration_fails_closed(db):
     assert settings.auth_cookie_secure_effective is True
     with pytest.raises(RuntimeError):
         _ = settings.effective_auth_secret_key
+
+
+def test_project_vercel_preview_origins_allowed(db):
+    from app.core.security import _cors_origin_allowed
+
+    settings = get_settings()
+    assert _cors_origin_allowed("https://marketpulseai.vercel.app", settings)
+    assert _cors_origin_allowed("https://marketpulseai-gamma.vercel.app", settings)
+    assert not _cors_origin_allowed("https://evil.vercel.app", settings)
+    assert not _cors_origin_allowed("http://marketpulseai-gamma.vercel.app", settings)

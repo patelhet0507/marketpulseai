@@ -7,5 +7,12 @@ export default defineConfig({
   resolve: {
     alias: { "@": path.resolve(__dirname, "./src") },
   },
-  server: { port: 5173, strictPort: false },
+  server: {
+    port: 5173,
+    strictPort: false,
+    proxy: { "/api": "http://localhost:8000" },
+  },
+  preview: {
+    proxy: { "/api": "http://localhost:8000" },
+  },
 });

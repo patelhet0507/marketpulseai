@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import secrets
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
@@ -83,11 +84,19 @@ class AuthContext:
     allow_any_worker: bool = False
 
 
+# This project's own Vercel deployments (production alias + preview
+# subdomains like marketpulseai-gamma.vercel.app) are trusted origins even
+# when CORS_ORIGINS on the host only lists the production domain.
+VERCEL_PROJECT_ORIGIN = re.compile(r"^marketpulseai[\w-]*\.vercel\.app$")
+
+
 def _cors_origin_allowed(origin: str, settings: Settings) -> bool:
     parsed = urlparse(origin)
     host = (parsed.hostname or "").lower()
     if not host:
         return False
+    if parsed.scheme == "https" and VERCEL_PROJECT_ORIGIN.match(host):
+        return True
     trusted = {h.lower() for h in settings.trusted_host_list}
     if host in trusted:
         return True

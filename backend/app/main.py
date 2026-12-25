@@ -100,6 +100,8 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
+        # This project's Vercel production alias + preview deployments.
+        allow_origin_regex=r"https://marketpulseai[\w-]*\.vercel\.app",
         allow_credentials=settings.cookie_auth_enabled,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "Authorization", "X-API-Key", "X-CSRF-Token", "X-Correlation-ID"],

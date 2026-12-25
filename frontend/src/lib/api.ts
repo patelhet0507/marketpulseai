@@ -1,5 +1,15 @@
+// Production fallback: if a deployment (e.g. a Vercel preview) was built
+// without VITE_API_BASE_URL, or with a localhost value baked in, talking to
+// localhost:8000 always fails for real users. Fall back to the deployed
+// backend instead; in dev (vite) keep the familiar localhost default.
+const PRODUCTION_API_URL = "https://marketpulseai-2jv4.onrender.com/api";
+const envUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
 const BASE_URL: string =
-  (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "http://localhost:8000/api";
+  envUrl && !(import.meta.env.PROD && /localhost|127\.0\.0\.1/.test(envUrl))
+    ? envUrl
+    : import.meta.env.PROD
+      ? PRODUCTION_API_URL
+      : "http://localhost:8000/api";
 
 // Legacy single-user API key (explicitly entered by the user; never a session token).
 // New accounts authenticate via HttpOnly cookies / in-memory short-lived access tokens.
@@ -56,7 +66,7 @@ export function setBearerTokenProvider(provider: (() => string | null) | null): 
 
 const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-async function request<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
+async function request<T>(path: string, init: RequestInit = {}, retry = true, networkRetried = false): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   const bearer = bearerTokenProvider?.();
@@ -77,9 +87,18 @@ async function request<T>(path: string, init: RequestInit = {}, retry = true): P
       credentials: "include",
     });
   } catch (error) {
+    // Free-tier backends sleep; a GET that fails on first contact usually
+    // succeeds moments later once the instance is awake. Retry once.
+    const method = (init.method ?? "GET").toUpperCase();
+    if (!networkRetried && (method === "GET" || method === "HEAD")) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      return request<T>(path, init, retry, true);
+    }
     throw new ApiError(
       0,
-      "Cannot reach the MarketPulse API. Check VITE_API_BASE_URL and that the backend is running.",
+      import.meta.env.PROD
+        ? "Cannot reach the MarketPulse API. The backend may be waking up or temporarily offline — wait a few seconds and try again."
+        : "Cannot reach the MarketPulse API. Check VITE_API_BASE_URL and that the backend is running.",
       error,
     );
   }
