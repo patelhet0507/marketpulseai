@@ -43,12 +43,63 @@ interface ProviderCredential {
   last_validated_at?: string | null;
 }
 
+// Distinct key type labels for UI clarity
+enum KeyType {
+  LEGACY = "legacy",
+  PROVIDER = "provider", 
+  PERSONAL = "personal",
+}
+
+interface KeyTypeInfo {
+  keyType: KeyType;
+  label: string;
+  description: string;
+  placeholder: string;
+  hint: string;
+}
+
+// The three distinct credential types, never to be confused:
+// 1. Legacy single-user key (browser localStorage, X-API-Key header) - old auth mechanism
+// 2. Provider API keys (server-encrypted, per-account) - external service keys (Gemini, Finnhub, etc.)
+// 3. Personal API keys (JWT, generated server-side, scoped) - client authentication tokens
+const KEY_TYPE_INFO: Record<KeyType, KeyTypeInfo> = {
+  [KeyType.LEGACY]: {
+    keyType: KeyType.LEGACY,
+    label: "Legacy API Key",
+    description: "Old single-user key stored in browser localStorage. Sent as X-API-Key header. " +
+                 "User accounts use HttpOnly cookies / access tokens. " +
+                 "Experiment/Colab tokens must never be entered here.",
+    placeholder: "Paste legacy API key (optional)",
+    hint: "This is a legacy key. For provider keys, use the section below.",
+  },
+  [KeyType.PROVIDER]: {
+    keyType: KeyType.PROVIDER,
+    label: "Provider API Key",
+    description: "Encrypted per-account key for external services (Gemini, Finnhub, Alpha Vantage, etc.). " +
+                 "Stored server-side, never exposed in responses. " +
+                 "Each account has isolated credentials; other users cannot see or overwrite them.",
+    placeholder: "Enter provider API key",
+    hint: "Paste the key obtained from the provider's developer portal. "
+          "Supported: finnhub, gemini, alpha_vantage, twelve_data, polygon, openai, anthropic, groq, cohere.",
+  },
+  [KeyType.PERSONAL]: {
+    keyType: KeyType.PERSONAL,
+    label: "Personal API Key",
+    description: "Generated JWT token with scoped permissions. Used for client authentication. " +
+                 "Managed in the Account & security section. " +
+                 "Has scopes, expiry, and can be rotated or revoked.",
+    placeholder: "N/A - generate or manage in security panel",
+    hint: "Personal keys are managed separately. Use the Generate API key button below or manage in Account & security.",
+  },
+};
+
 export default function SettingsPage() {
   const [apiKey, setApiKey] = useState(getStoredApiKey());
   const [keyMessage, setKeyMessage] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
+  const [keyType, setKeyType] = useState<KeyType>(KeyType.LEGACY);
 
   const { data: publicSettings, loading: publicLoading, error: publicError, refetch: refetchPublic } = useApi(
     () => api.get<PublicSettings>("/settings/public"),
@@ -71,10 +122,25 @@ export default function SettingsPage() {
   const [copiedCred, setCopiedCred] = useState<string | null>(null);
   const [generatedApiKey, setGeneratedApiKey] = useState<string | null>(null);
 
+  const keyInfo = KEY_TYPE_INFO[keyType];
+
   const saveKey = () => {
-    setStoredApiKey(apiKey.trim());
-    setKeyMessage(apiKey.trim() ? "API key stored locally in this browser." : "API key cleared.");
+    const trimmed = apiKey.trim();
+    if (!trimmed) {
+      setKeyMessage("Legacy API key cleared — no value saved.");
+      setStoredApiKey("");
+      refetchPublic();
+      return;
+    }
+    setStoredApiKey(trimmed);
+    setKeyMessage(`Legacy API key stored locally in this browser.`);
     refetchPublic();
+  };
+
+  const handleKeyTypeChange = (newKeyType: KeyType) => {
+    setKeyType(newKeyType);
+    setApiKey("");
+    setKeyMessage(keyInfo.hint);
   };
 
   const saveSetting = async (key: string) => {
@@ -119,9 +185,9 @@ export default function SettingsPage() {
                   autoComplete="off"
                   value={apiKey}
                   onChange={(event) => setApiKey(event.target.value)}
-                  placeholder="Paste the API_KEY configured on the backend"
+                  placeholder={keyInfo.placeholder}
                 />
-                <Button onClick={saveKey}><Save className="h-3.5 w-3.5" /> Save</Button>
+                <Button onClick={saveKey}><Save className="h-3.5 w-3.5" /> Save</Button>\n                <Button\n                  variant="ghost"\n                  size="sm"\n                  onClick={() => handleKeyTypeChange(KeyType.PROVIDER)}\n                  title="Switch to Provider API Key">\n                  <ShieldCheck className="h-3.5 w-3.5" />\n                </Button>\n                <Button\n                  variant="ghost"\n                  size="sm"\n                  onClick={() => handleKeyTypeChange(KeyType.PERSONAL)}\n                  title="Switch to Personal API Key">\n                  <KeyRound className="h-3.5 w-3.5" />\n                </Button>\n                <Button
                 <Button
                   variant="ghost"
                   size="icon"
@@ -132,10 +198,7 @@ export default function SettingsPage() {
                 </Button>
               </div>
               <p className="mt-1.5 text-[10px] leading-4 text-muted">
-                Legacy single-user key stored in this browser's localStorage and sent only as the{" "}
-                <span className="mono">X-API-Key</span> header. User accounts use HttpOnly cookies and in-memory
-                short-lived access tokens instead; manage personal keys in Account &amp; security above.
-                Experiment/Colab tokens are different and must never be entered here.
+                {keyInfo.description}
               </p>
               {keyMessage ? <p className="mt-1 text-[10px] text-bull">{keyMessage}</p> : null}
             </div>
