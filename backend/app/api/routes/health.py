@@ -26,7 +26,7 @@ from app.services.health import (
     check_scheduler,
     check_workers,
 )
-from app.services.config_validation import build_config_report
+from app.services.config_validation import build_config_report, build_database_diagnostic
 
 router = APIRouter(tags=["health"])
 
@@ -121,3 +121,14 @@ def health_status(db: DbSession, settings: SettingsDep):
 def health_config(settings: SettingsDep):
     """Configuration readiness report (no secrets)."""
     return build_config_report(settings)
+
+
+@router.get("/health/database-diagnostic", dependencies=[Depends(require_api_key)])
+def health_database_diagnostic(settings: SettingsDep):
+    """Sanitized database URL diagnostics (no secrets).
+
+    Reports which DATABASE_URL components are present, the detected
+    dialect, whether SSL is configured, and whether a connection test
+    succeeds. Never returns passwords, full URLs, or credentials.
+    """
+    return build_database_diagnostic(settings, test_connection=True)

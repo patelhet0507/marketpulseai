@@ -7,9 +7,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, PrivateAttr, field_validator
+from pydantic import Field, PrivateAttr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy.engine.url import make_url
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 
@@ -42,20 +41,73 @@ class Settings(BaseSettings):
         ``postgres+psycopg`` fails with ``NoSuchModuleError`` at Alembic
         startup. Normalize to ``postgresql+psycopg`` here so both Alembic
         and the application engine can load the psycopg v3 dialect.
+
+        IMPORTANT: This uses only string operations on the scheme prefix.
+        It never parses or rebuilds the full URL, so credentials (including
+        passwords with raw special characters like @, :, /, ?, #) are never
+        touched, decoded, or re-encoded. Using SQLAlchemy's make_url() here
+        would decode percent-encoded passwords and then fail to re-encode
+        them correctly, corrupting the password.
         """
-        try:
-            parsed = make_url(v)
-        except Exception:
+        if not v:
             return v
-        drivername = parsed.drivername
-        # SQLAlchemy 2.x registers the PostgreSQL dialect as "postgresql"
-        # (not "postgres"), so "postgres://", "postgres+psycopg://", and
-        # "postgresql://" (no driver) fail to load a driver plugin.
-        # Normalize all of them to "postgresql+psycopg".
-        # "postgresql+psycopg" and "postgresql+psycopg2" are left as-is.
-        if drivername in ("postgres", "postgres+psycopg", "postgresql"):
-            return str(parsed.set(drivername="postgresql+psycopg"))
+        # Normalize scheme/drivername prefix only. Credentials and query
+        # string are left completely untouched.
+        if v.startswith("postgres://"):
+            return "postgresql+psycopg://" + v[len("postgres://") :]
+        if v.startswith("postgresql://"):
+            return "postgresql+psycopg://" + v[len("postgresql://") :]
+        # "postgresql+psycopg://" and "postgresql+psycopg2://" are left as-is.
         return v
+
+    @model_validator(mode="after")
+    def _ensure_production_ssl(self) -> "Settings":
+        """Ensure PostgreSQL connections in production use SSL.
+
+        Aiven (and most managed PostgreSQL providers) require SSL.
+        If DATABASE_URL is a PostgreSQL URL in production and no
+        ``sslmode`` query parameter is present, add ``sslmode=require``.
+        Existing ``sslmode`` values (require, prefer, verify-full, etc.)
+        are respected and never overwritten.
+
+        Uses string operations only - never parses or rebuilds the URL -
+        so credentials are never touched.
+
+        This runs after field validation so both Alembic and the
+        application engine see the same normalized URL.
+        """
+        if not self.is_production or not self.is_postgres:
+            return self
+        url = self.database_url
+        # Check if sslmode is already present in the query string.
+        # We look for "sslmode=" as a query parameter (after ? or &).
+        has_sslmode = False
+        if "?" in url:
+            query_part = url.split("?", 1)[1]
+            # Strip fragment if present
+            if "#" in query_part:
+                query_part = query_part.split("#", 1)[0]
+            for param in query_part.split("&"):
+                if param.split("=", 1)[0] == "sslmode":
+                    has_sslmode = True
+                    break
+        if not has_sslmode:
+            # Append sslmode=require to the query string.
+            if "?" in url:
+                # Strip fragment first so we insert before it
+                base, _, fragment = url.partition("#")
+                object.__setattr__(
+                    self,
+                    "database_url",
+                    base + "&sslmode=require" + ("#" + fragment if fragment else ""),
+                )
+            else:
+                object.__setattr__(
+                    self,
+                    "database_url",
+                    url + "?sslmode=require",
+                )
+        return self
 
     echo_sql: bool = False
     db_pool_size: int = 3

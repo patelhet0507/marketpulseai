@@ -6,6 +6,8 @@ from dataclasses import asdict, dataclass
 from typing import Literal
 from urllib.parse import urlparse
 
+from sqlalchemy.engine.url import make_url
+
 from app.core.config import Settings
 from app.services.provider_config import provider_configuration
 
@@ -158,6 +160,95 @@ def build_config_report(settings: Settings) -> dict:
             "configured": sum(1 for i in items if i.configured),
         },
     }
+
+
+@dataclass
+class DatabaseDiagnostic:
+    """Sanitized database URL diagnostics - no secrets exposed."""
+
+    configured: bool
+    dialect: str | None
+    has_username: bool
+    has_hostname: bool
+    has_port: bool
+    has_database: bool
+    sslmode: str | None
+    connection_ok: bool
+    connection_error: str | None
+
+
+def build_database_diagnostic(settings: Settings, *, test_connection: bool = False) -> DatabaseDiagnostic:
+    """Return sanitized database URL diagnostics without exposing credentials.
+
+    Parses DATABASE_URL using SQLAlchemy's URL parser and reports which
+    components are present. Never returns the password, full URL, or
+    any credential-bearing string.
+
+    If ``test_connection`` is True, attempts a lightweight
+    ``SELECT 1`` against the database and reports success/failure
+    without leaking error details that could contain credentials.
+    """
+    database_url = settings.database_url or ""
+    configured = bool(database_url.strip())
+
+    if not configured:
+        return DatabaseDiagnostic(
+            configured=False,
+            dialect=None,
+            has_username=False,
+            has_hostname=False,
+            has_port=False,
+            has_database=False,
+            sslmode=None,
+            connection_ok=False,
+            connection_error="DATABASE_URL is not set",
+        )
+
+    try:
+        parsed = make_url(database_url)
+    except Exception as exc:
+        return DatabaseDiagnostic(
+            configured=True,
+            dialect=None,
+            has_username=False,
+            has_hostname=False,
+            has_port=False,
+            has_database=False,
+            sslmode=None,
+            connection_ok=False,
+            connection_error=f"invalid URL: {type(exc).__name__}",
+        )
+
+    drivername = parsed.drivername or ""
+    # Extract the base dialect (e.g. "postgresql" from "postgresql+psycopg")
+    dialect = drivername.split("+")[0] if "+" in drivername else drivername
+
+    query = dict(parsed.query or {})
+
+    diagnostic = DatabaseDiagnostic(
+        configured=True,
+        dialect=dialect,
+        has_username=bool(parsed.username),
+        has_hostname=bool(parsed.host),
+        has_port=parsed.port is not None,
+        has_database=bool(parsed.database),
+        sslmode=query.get("sslmode"),
+        connection_ok=False,
+        connection_error=None,
+    )
+
+    if test_connection:
+        try:
+            from app.db.session import check_database_connection
+
+            ok, error = check_database_connection()
+            diagnostic.connection_ok = ok
+            diagnostic.connection_error = None if ok else f"connection failed: {type(Exception(error)).__name__ if error else 'unknown'}"
+        except Exception as exc:
+            diagnostic.connection_ok = False
+            diagnostic.connection_error = f"connection check error: {type(exc).__name__}"
+
+    return diagnostic
 
 
 def validate_startup(settings: Settings) -> list[str]:

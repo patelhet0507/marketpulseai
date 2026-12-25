@@ -60,7 +60,6 @@ async def lifespan(app: FastAPI):
         # user; no-op when unset or the account does not exist yet.
         if settings.platform_owner_email and not missing:
             from app.services.auth import promote_platform_owner
-from app.services.config_validation import validate_startup, build_config_report
 
             with SessionLocal() as session:
                 promoted = promote_platform_owner(session, settings.platform_owner_email)
