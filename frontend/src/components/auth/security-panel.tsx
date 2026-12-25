@@ -1,5 +1,5 @@
-import { KeyRound, Lock, RefreshCw, Shield, Trash2, Users } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { BellRing, KeyRound, Lock, Mail, RefreshCw, Shield, Trash2, Users } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Section } from "@/components/common/section";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,11 +12,21 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useApi } from "@/hooks/useApi";
 import { ApiError, api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import type { PersonalApiKey, Role, UserProfile, UserSessionInfo } from "@/lib/types";
+import type { EmailNotificationSettings, PersonalApiKey, Role, UserProfile, UserSessionInfo } from "@/lib/types";
 import { formatDateTime } from "@/lib/utils";
 
 const KEY_SCOPES = ["read", "research", "app:read", "app:write", "admin"] as const;
 const ROLES: Role[] = ["VIEWER", "RESEARCHER", "ADMIN", "OWNER"];
+const EMAIL_EVENT_LABELS: Record<string, string> = {
+  login: "Sign-in alerts (every login)",
+  registration: "Registration welcome + unique API key",
+  api_key_created: "API key created (key included)",
+  api_key_rotated: "API key rotated (new key included)",
+  api_key_revoked: "API key revoked",
+  password_changed: "Password changed",
+  password_reset_requested: "Password reset requested (notifiers only)",
+  password_reset_completed: "Password reset completed",
+};
 
 export function SecurityPanel() {
   const { user, permissions, role, hasPermission, updateProfile } = useAuth();
@@ -34,6 +44,17 @@ export function SecurityPanel() {
   const sessions = useApi(() => api.get<UserSessionInfo[]>("/auth/sessions"), []);
   const keys = useApi(() => api.get<PersonalApiKey[]>("/auth/api-keys"), []);
   const users = useApi(() => api.get<UserProfile[]>("/auth/users"), []);
+  const emailPrefs = useApi(() => api.get<EmailNotificationSettings>("/auth/email-notifications"), []);
+  const [emailEvents, setEmailEvents] = useState<Record<string, boolean>>({});
+  const [notifiers, setNotifiers] = useState<string[]>([]);
+  const [newNotifier, setNewNotifier] = useState("");
+
+  useEffect(() => {
+    if (emailPrefs.data) {
+      setEmailEvents(emailPrefs.data.events);
+      setNotifiers(emailPrefs.data.notifier_emails);
+    }
+  }, [emailPrefs.data]);
 
   const wrap = async (action: () => Promise<void>, event?: FormEvent) => {
     // Forms must never perform a native submit: that reloads the page at the
@@ -215,6 +236,72 @@ export function SecurityPanel() {
           </CardContent>
         </Card>
       </div>
+
+      <Card className="mt-4">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2"><BellRing className="h-4 w-4 text-accent" /> Email notifications</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4 text-xs">
+          {emailPrefs.data && !emailPrefs.data.email_configured ? (
+            <p className="rounded-lg border border-accent/40 bg-accent/10 px-3 py-2">
+              SMTP is not configured on the server (set <span className="mono">SMTP_HOST</span>, <span className="mono">SMTP_USER</span>, <span className="mono">SMTP_PASSWORD</span>, <span className="mono">SMTP_FROM</span> on the backend). You can still save preferences.
+            </p>
+          ) : null}
+          <div className="grid gap-2 sm:grid-cols-2">
+            {Object.entries(EMAIL_EVENT_LABELS).map(([event, label]) => (
+              <label key={event} className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 accent-accent"
+                  checked={Boolean(emailEvents[event])}
+                  onChange={(e) => setEmailEvents((prev) => ({ ...prev, [event]: e.target.checked }))}
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
+
+          <div>
+            <p className="mb-1.5 text-muted">Extra notifier emails — these addresses also receive every enabled notification above.</p>
+            {notifiers.length ? (
+              <ul className="mb-2 space-y-1">
+                {notifiers.map((email) => (
+                  <li key={email} className="flex items-center gap-2">
+                    <Mail className="h-3.5 w-3.5 text-muted" />
+                    <span className="mono">{email}</span>
+                    <Button size="sm" variant="ghost" onClick={() => setNotifiers((prev) => prev.filter((n) => n !== email))}>Remove</Button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mb-2 text-muted">No extra notifiers yet (only your account email receives notifications).</p>
+            )}
+            <form
+              className="flex max-w-md gap-2"
+              onSubmit={(e: FormEvent) => wrap(async () => {
+                const email = newNotifier.trim().toLowerCase();
+                if (email && !notifiers.includes(email)) setNotifiers((prev) => [...prev, email]);
+                setNewNotifier("");
+              }, e)}
+            >
+              <Input type="email" aria-label="Notifier email" placeholder="ops@example.com" value={newNotifier} onChange={(e) => setNewNotifier(e.target.value)} />
+              <Button type="submit" size="sm">Add email</Button>
+            </form>
+          </div>
+
+          <Button
+            size="sm"
+            disabled={emailPrefs.loading}
+            onClick={() => wrap(async () => {
+              await api.put("/auth/email-notifications", { events: emailEvents, notifier_emails: notifiers });
+              emailPrefs.refetch();
+              setNotice("Email notification preferences saved.");
+            })}
+          >
+            Save email preferences
+          </Button>
+        </CardContent>
+      </Card>
 
       {hasPermission("users:manage") ? (
         <div className="mt-4">

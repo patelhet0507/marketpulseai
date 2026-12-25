@@ -119,6 +119,17 @@ class PersonalKeyCreated(PersonalKeyOut):
     token: str
 
 
+class EmailNotificationsOut(BaseModel):
+    events: dict[str, bool]
+    notifier_emails: list[str]
+    email_configured: bool
+
+
+class EmailNotificationsUpdate(BaseModel):
+    events: dict[str, bool] = Field(default_factory=dict)
+    notifier_emails: list[EmailStr] | None = Field(default=None, max_length=10)
+
+
 class PublicAuthConfig(BaseModel):
     auth_required: bool
     registration_enabled: bool

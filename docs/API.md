@@ -35,6 +35,7 @@ python -m app.cli create-token --name colab --scopes ml:read,ml:write
 | GET | `/auth/me` | user | Current user, role and effective permissions (never password hash) |
 | PATCH | `/auth/me` | user | Update display name |
 | POST | `/auth/change-password` | user | Verify current password, rehash, revoke all sessions |
+| GET/PUT | `/auth/email-notifications` | user | Per-event email toggles (`login`, `registration`, `api_key_created`, `api_key_rotated`, `api_key_revoked`, `password_changed`, `password_reset_requested`, `password_reset_completed`) + extra notifier emails; activity emails sent via SMTP when configured (registration also emails a new unique personal API key) |
 | POST | `/auth/password-reset/request` | none | Generic 202; no account-existence disclosure |
 | POST | `/auth/password-reset/confirm` | none | Consume one-time reset token (requires `PASSWORD_RESET_ENABLED=true`) |
 | GET/DELETE | `/auth/sessions`, `/auth/sessions/{id}` | user | List/revoke own sessions |

@@ -135,6 +135,12 @@ export interface OperationsHealth {
   note: string;
 }
 
+export interface EmailNotificationSettings {
+  events: Record<string, boolean>;
+  notifier_emails: string[];
+  email_configured: boolean;
+}
+
 export interface PersonalApiKey {
   id: string;
   name: string;

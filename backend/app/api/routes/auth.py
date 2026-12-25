@@ -22,10 +22,12 @@ from app.core.rbac import (
 from app.core.security import AuthContext, generate_token, hash_token, require_api_key
 from app.core.tokens import ACCESS_COOKIE, CSRF_COOKIE, REFRESH_COOKIE, hash_token as digest_token
 from app.db.base import new_uuid, utcnow
-from app.models.user import ApiToken, RefreshToken, User
+from app.models.user import ApiToken, PasswordResetToken, RefreshToken, User
 from app.schemas.auth import (
     AuthSessionOut,
     ChangePasswordRequest,
+    EmailNotificationsOut,
+    EmailNotificationsUpdate,
     LoginRequest,
     PasswordResetConfirm,
     PasswordResetRequest,
@@ -52,7 +54,14 @@ from app.services.auth import (
     revoke_session,
     rotate_refresh,
 )
-from app.services.email import send_password_reset_email
+from app.services.email import (
+    EMAIL_NOTIFICATION_EVENTS,
+    get_email_notification_settings,
+    queue_email_notification,
+    send_password_reset_email,
+    set_email_notification_settings,
+    smtp_configured,
+)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -112,16 +121,27 @@ def auth_config(settings: SettingsDep):
 
 
 @router.post("/login", response_model=AuthSessionOut)
-def login(payload: LoginRequest, request: Request, response: Response, db: DbSession, settings: SettingsDep):
+def login(payload: LoginRequest, request: Request, response: Response, db: DbSession, settings: SettingsDep, background_tasks: BackgroundTasks):
     issued = authenticate_user(db, settings, email=payload.email, password=payload.password, request=request)
     session_row = db.get(RefreshToken, issued.session_id)
     user = db.get(User, session_row.user_id)
+    if user is not None:
+        ip = request.client.host if request.client else "unknown"
+        queue_email_notification(
+            background_tasks, db, settings, user, "login",
+            subject="MarketPulse AI sign-in alert",
+            text=(
+                f"Your MarketPulse AI account ({user.email}) was just signed in to.\n"
+                f"Time (UTC): {utcnow().isoformat()}\nIP address: {ip}\n"
+                "If this was not you, change your password immediately and review your sessions in Settings > Account & security."
+            ),
+        )
     _set_auth_cookies(response, issued, settings)
     return _session_out(user, issued, AuthContext(kind="user", scopes=frozenset(), auth_method="password"))
 
 
 @router.post("/register", response_model=None, status_code=status.HTTP_201_CREATED)
-def register(payload: RegisterRequest, request: Request, response: Response, db: DbSession, settings: SettingsDep):
+def register(payload: RegisterRequest, request: Request, response: Response, db: DbSession, settings: SettingsDep, background_tasks: BackgroundTasks):
     if not settings.registration_enabled:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Registration is disabled")
     email = str(payload.email).strip().lower()
@@ -155,6 +175,42 @@ def register(payload: RegisterRequest, request: Request, response: Response, db:
         actor_user_id=user.id, trust_proxy=settings.trust_proxy_headers,
     )
     db.commit()
+    # Every self-registered user gets their own unique personal API key,
+    # delivered once by email (only the hash is stored).
+    registration_token = generate_token("mpk")
+    key_row = ApiToken(
+        id=new_uuid(),
+        name="Registration key",
+        token_hash=hash_token(registration_token, settings),
+        prefix=registration_token[:12],
+        kind="personal",
+        user_id=user.id,
+        scopes=["read", "app:read"],
+        expires_at=utcnow() + timedelta(days=90),
+    )
+    db.add(key_row)
+    audit_request(
+        db, request, actor=email, action="auth.api_key.create", outcome="SUCCESS",
+        entity_type="api_token", entity_id=key_row.id,
+        detail={"name": key_row.name, "prefix": key_row.prefix, "scopes": key_row.scopes,
+                "expires_at": key_row.expires_at.isoformat(), "kind": "personal", "via": "registration"},
+        actor_user_id=user.id, trust_proxy=settings.trust_proxy_headers,
+    )
+    db.commit()
+    login_link = f"{settings.frontend_url.rstrip('/')}/login" if settings.frontend_url else "the sign-in page"
+    queue_email_notification(
+        background_tasks, db, settings, user, "registration",
+        subject="Welcome to MarketPulse AI - your API key",
+        text=(
+            f"Welcome{(' ' + user.display_name) if user.display_name else ''} to MarketPulse AI.\n"
+            "Your account has been created. Your unique personal API key (valid 90 days) is:\n"
+            f"{registration_token}\n"
+            f"Scopes: read, app:read\n"
+            f"Sign in at {login_link} and manage keys in Settings > Account & security.\n"
+            "Store this key securely like a password; it is shown only once. "
+            "If account activation is required, an administrator must activate you before signing in."
+        ),
+    )
     if not is_active:
         return JSONResponse(
             {"user": UserOut.model_validate(user).model_dump(mode="json"),
@@ -237,6 +293,38 @@ def update_me(payload: ProfileUpdate, request: Request, db: DbSession, settings:
     return UserOut.model_validate(user)
 
 
+@router.get("/email-notifications", response_model=EmailNotificationsOut)
+def get_email_notifications(db: DbSession, settings: SettingsDep, ctx: AuthContext = Depends(require_api_key)):
+    if not ctx.user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Email notifications require a user account")
+    prefs = get_email_notification_settings(db, ctx.user_id)
+    return EmailNotificationsOut(**prefs, email_configured=smtp_configured(settings))
+
+
+@router.put("/email-notifications", response_model=EmailNotificationsOut)
+def update_email_notifications(
+    payload: EmailNotificationsUpdate, request: Request, db: DbSession, settings: SettingsDep,
+    ctx: AuthContext = Depends(require_api_key),
+):
+    if not ctx.user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Email notifications require a user account")
+    unknown = sorted(set(payload.events) - set(EMAIL_NOTIFICATION_EVENTS))
+    if unknown:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown email notification events: {', '.join(unknown)}")
+    prefs = set_email_notification_settings(
+        db, ctx.user_id,
+        events=payload.events or None,
+        notifier_emails=[str(e) for e in payload.notifier_emails] if payload.notifier_emails is not None else None,
+    )
+    audit_request(
+        db, request, actor=ctx.actor, action="auth.email_notifications.update", outcome="SUCCESS",
+        entity_type="user", entity_id=ctx.user_id, detail=prefs,
+        actor_user_id=ctx.user_id, trust_proxy=settings.trust_proxy_headers,
+    )
+    db.commit()
+    return EmailNotificationsOut(**prefs, email_configured=smtp_configured(settings))
+
+
 @router.post("/change-password")
 def change_own_password(
     payload: ChangePasswordRequest,
@@ -244,6 +332,7 @@ def change_own_password(
     response: Response,
     db: DbSession,
     settings: SettingsDep,
+    background_tasks: BackgroundTasks,
     ctx: AuthContext = Depends(require_api_key),
 ):
     if not ctx.user_id:
@@ -253,6 +342,11 @@ def change_own_password(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     change_password(db, settings, user, current_password=payload.current_password,
                     new_password=payload.new_password, request=request)
+    queue_email_notification(
+        background_tasks, db, settings, user, "password_changed",
+        subject="MarketPulse AI password changed",
+        text=f"Your MarketPulse AI password was changed at {utcnow().isoformat()} (UTC). All sessions were signed out. If this was not you, reset your password immediately.",
+    )
     _clear_auth_cookies(response, settings)
     return {"changed": True, "sessions_revoked": True}
 
@@ -268,6 +362,13 @@ def request_password_reset(payload: PasswordResetRequest, request: Request, db: 
             # Deliver out-of-band by email when SMTP is configured; failures
             # are logged inside the mailer and never change this response.
             background_tasks.add_task(send_password_reset_email, settings, to=user.email, token=token)
+            # Notifiers (not the user, who already got the token) are alerted too.
+            queue_email_notification(
+                background_tasks, db, settings, user, "password_reset_requested",
+                subject="MarketPulse AI password reset requested",
+                text=f"A password reset was requested for account {user.email} at {utcnow().isoformat()} (UTC). A one-time token was emailed to the account owner.",
+                include_user=False,
+            )
         else:
             audit_request(
                 db, request, actor="unknown", action="auth.password_reset.request", outcome="FAILURE",
@@ -287,11 +388,19 @@ def request_password_reset(payload: PasswordResetRequest, request: Request, db: 
 
 @router.post("/password-reset/confirm")
 def confirm_password_reset(
-    payload: PasswordResetConfirm, request: Request, response: Response, db: DbSession, settings: SettingsDep
+    payload: PasswordResetConfirm, request: Request, response: Response, db: DbSession, settings: SettingsDep, background_tasks: BackgroundTasks
 ):
     if not settings.password_reset_enabled:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Password recovery is disabled")
+    reset_row = db.scalar(select(PasswordResetToken).where(PasswordResetToken.token_hash == digest_token(payload.token)))
+    reset_user = db.get(User, reset_row.user_id) if reset_row is not None else None
     consume_reset_token(db, settings, payload.token, payload.new_password, request=request)
+    if reset_user is not None:
+        queue_email_notification(
+            background_tasks, db, settings, reset_user, "password_reset_completed",
+            subject="MarketPulse AI password reset completed",
+            text=f"Your MarketPulse AI password was reset at {utcnow().isoformat()} (UTC) and all sessions were signed out. If this was not you, contact an administrator immediately.",
+        )
     _clear_auth_cookies(response, settings)
     return {"reset": True}
 
@@ -354,7 +463,7 @@ def list_personal_keys(db: DbSession, ctx: AuthContext = Depends(require_api_key
 
 @router.post("/api-keys", response_model=PersonalKeyCreated, status_code=status.HTTP_201_CREATED)
 def create_personal_key(
-    payload: PersonalKeyCreate, request: Request, db: DbSession, settings: SettingsDep,
+    payload: PersonalKeyCreate, request: Request, db: DbSession, settings: SettingsDep, background_tasks: BackgroundTasks,
     ctx: AuthContext = Depends(require_api_key),
 ):
     require_permission(ctx, Permission.API_KEYS_MANAGE)
@@ -383,12 +492,22 @@ def create_personal_key(
         actor_user_id=user.id, trust_proxy=settings.trust_proxy_headers,
     )
     db.commit()
+    queue_email_notification(
+        background_tasks, db, settings, user, "api_key_created",
+        subject="MarketPulse AI API key created",
+        text=(
+            f"A new personal API key was created for your account ({user.email}).\n"
+            f"Name: {row.name}\nKey: {token}\nScopes: {', '.join(row.scopes)}\n"
+            f"Expires: {row.expires_at.isoformat() if row.expires_at else 'never'}\n"
+            "Store it securely like a password. If you did not create this key, revoke it in Settings > Account & security."
+        ),
+    )
     return PersonalKeyCreated(**{**PersonalKeyOut.model_validate(row).model_dump(), "token": token})
 
 
 @router.post("/api-keys/{key_id}/rotate", response_model=PersonalKeyCreated)
 def rotate_personal_key(
-    key_id: str, request: Request, db: DbSession, settings: SettingsDep,
+    key_id: str, request: Request, db: DbSession, settings: SettingsDep, background_tasks: BackgroundTasks,
     ctx: AuthContext = Depends(require_api_key),
 ):
     require_permission(ctx, Permission.API_KEYS_MANAGE)
@@ -418,12 +537,24 @@ def rotate_personal_key(
         actor_user_id=ctx.user_id, trust_proxy=settings.trust_proxy_headers,
     )
     db.commit()
+    owner = db.get(User, new_row.user_id)
+    if owner is not None:
+        queue_email_notification(
+            background_tasks, db, settings, owner, "api_key_rotated",
+            subject="MarketPulse AI API key rotated",
+            text=(
+                f"Your personal API key '{new_row.name}' was rotated; the previous key is now revoked.\n"
+                f"New key: {token}\nScopes: {', '.join(new_row.scopes)}\n"
+                f"Expires: {new_row.expires_at.isoformat() if new_row.expires_at else 'never'}\n"
+                "Store it securely like a password. If you did not rotate this key, revoke it in Settings > Account & security."
+            ),
+        )
     return PersonalKeyCreated(**{**PersonalKeyOut.model_validate(new_row).model_dump(), "token": token})
 
 
 @router.delete("/api-keys/{key_id}")
 def revoke_personal_key(
-    key_id: str, request: Request, db: DbSession, settings: SettingsDep,
+    key_id: str, request: Request, db: DbSession, settings: SettingsDep, background_tasks: BackgroundTasks,
     ctx: AuthContext = Depends(require_api_key),
 ):
     require_permission(ctx, Permission.API_KEYS_MANAGE)
@@ -439,6 +570,13 @@ def revoke_personal_key(
         actor_user_id=ctx.user_id, trust_proxy=settings.trust_proxy_headers,
     )
     db.commit()
+    owner = db.get(User, row.user_id)
+    if owner is not None:
+        queue_email_notification(
+            background_tasks, db, settings, owner, "api_key_revoked",
+            subject="MarketPulse AI API key revoked",
+            text=f"Your personal API key '{row.name}' (prefix {row.prefix}) was revoked at {utcnow().isoformat()} (UTC) and can no longer be used.",
+        )
     return {"revoked": True}
 
 
