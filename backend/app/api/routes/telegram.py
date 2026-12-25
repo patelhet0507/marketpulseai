@@ -57,6 +57,7 @@ from app.services.telegram import (
     unlink,
     validate_timezone,
 )
+from app.schemas.telegram import TelegramBroadcastOut
 from app.services.telegram_client import HttpxTelegramClient, TelegramError, get_telegram_client
 from app.services.telegram_dispatch import enqueue_alert, process_pending, process_group_pending
 
