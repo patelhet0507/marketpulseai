@@ -1,0 +1,44 @@
+name: checkout-probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe-clone-dot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone into workspace root
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/patelhet0507/marketpulseai.git .
+          test -f backend/requirements.txt
+          git rev-parse HEAD
+
+  probe-fetch-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Init and fetch branch unauthenticated
+        run: |
+          set -e
+          git init -q .
+          git remote add origin https://github.com/patelhet0507/marketpulseai.git
+          git fetch -q --depth=1 origin main
+          git checkout -q FETCH_HEAD
+          test -f backend/requirements.txt
+
+  probe-fetch-sha:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Init and fetch SHA unauthenticated
+        run: |
+          set -e
+          git init -q .
+          git remote add origin https://github.com/patelhet0507/marketpulseai.git
+          git fetch -q --depth=1 origin "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
+          test -f backend/requirements.txt
