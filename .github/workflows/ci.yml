@@ -177,7 +177,7 @@ jobs:
             git fetch -q --depth=1 origin "refs/pull/${{ github.event.pull_request.number }}/head"
             git checkout -q FETCH_HEAD
           fi
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - name: Validate backend image build
         uses: docker/build-push-action@v6
         with:
