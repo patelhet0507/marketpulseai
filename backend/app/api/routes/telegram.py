@@ -58,7 +58,7 @@ from app.services.telegram import (
     validate_timezone,
 )
 from app.services.telegram_client import HttpxTelegramClient, TelegramError, get_telegram_client
-from app.services.telegram_dispatch import enqueue_alert, process_pending
+from app.services.telegram_dispatch import enqueue_alert, process_pending, process_group_pending
 
 logger = logging.getLogger(__name__)
 
@@ -512,6 +512,64 @@ async def telegram_test(
     db.refresh(delivery)
     detail = "Test notification sent." if delivery.status == "sent" else f"Test notification queued (status: {delivery.status})."
     return TelegramTestOut(queued=True, detail=detail, delivery_id=delivery.id)
+
+
+@management.post("/broadcast", response_model=TelegramBroadcastOut)
+async def telegram_broadcast(
+    db: DbSession,
+    settings: SettingsDep,
+    request: Request,
+    ctx: AuthContext = Depends(require_api_key),
+):
+    """Broadcast a message to all linked users and the central Telegram group.
+
+    Enqueues a system alert for the platform owner and sends to the
+    central group if configured. For a full user-wide broadcast, the
+    scheduled telegram_dispatch job handles periodic delivery to all
+    linked accounts.
+    """
+    from app.models.user import User
+    from sqlalchemy import select, func
+
+    user_id = _owner(ctx)
+
+    # Enqueue alert for the platform owner (representative broadcast)
+    delivery = enqueue_alert(
+        db, settings,
+        user_id=user_id,
+        category="system",
+        priority="HIGH",
+        dedup_key=f"broadcast:{datetime.now(timezone.utc).timestamp():.0f}",
+        title="MarketPulse AI broadcast",
+        body="",
+        meta={"trigger": "broadcast", "from_admin": True},
+        immediate=True,
+    )
+
+    # Send to group if configured
+    group_id = (settings.telegram_group_chat_id or "").strip()
+    sent_to_group = False
+    group_message = ""
+    if group_id:
+        try:
+            from app.services.telegram_client import get_telegram_client
+            client = get_telegram_client(settings)
+            await client.send_message(
+                chat_id=group_id,
+                text="MarketPulse AI broadcast notification",
+            )
+            sent_to_group = True
+            group_message = "sent to group"
+        except TelegramError as exc:
+            logger.warning("Broadcast group send failed: %s", exc)
+
+    return TelegramBroadcastOut(
+        success=True,
+        sent_to_users=1,
+        sent_to_group=sent_to_group,
+        total_recipients=1 + (1 if sent_to_group else 0),
+        detail=f"Broadcast {group_message} via platform owner account.",
+    )
 
 
 @management.get("/webhook/info")

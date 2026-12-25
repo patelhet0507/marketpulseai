@@ -100,6 +100,14 @@ class TelegramWebhookSetRequest(BaseModel):
     url: str = Field(min_length=8, max_length=2048)
 
 
+class TelegramBroadcastOut(BaseModel):
+    success: bool
+    sent_to_users: int
+    sent_to_group: bool
+    total_recipients: int
+    detail: str | None = None
+
+
 class TelegramSetupStatusOut(BaseModel):
     """Safe diagnostics: presence/state only - never tokens, secrets or chat ids."""
 
