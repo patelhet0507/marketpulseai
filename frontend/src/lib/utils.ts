@@ -26,6 +26,13 @@ export function formatSignedPercent(value: number | null | undefined, digits = 2
   return `${sign}${(value * 100).toFixed(digits)}%`;
 }
 
+/** Format a value that is already in percent points (e.g. index change_pct = 1.23 meaning +1.23%). */
+export function formatChangePct(value: number | null | undefined, digits = 2): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  const sign = value > 0 ? "+" : "";
+  return `${sign}${value.toFixed(digits)}%`;
+}
+
 export function formatPrice(value: number | null | undefined, currency?: string | null): string {
   if (value === null || value === undefined) return "—";
   const formatted = formatNumber(value, 2);
@@ -42,6 +49,7 @@ export function formatDateTime(value: string | null | undefined): string {
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
+    timeZoneName: "short",
   });
 }
 
@@ -59,11 +67,13 @@ export function relativeTime(value: string | null | undefined): string {
   const diff = Date.now() - date;
   const minutes = Math.round(diff / 60000);
   if (Math.abs(minutes) < 1) return "just now";
-  if (Math.abs(minutes) < 60) return `${minutes}m ago`;
-  const hours = Math.round(minutes / 60);
-  if (Math.abs(hours) < 24) return `${hours}h ago`;
+  const future = minutes < 0;
+  const absMinutes = Math.abs(minutes);
+  if (absMinutes < 60) return future ? `in ${absMinutes}m` : `${absMinutes}m ago`;
+  const hours = Math.round(absMinutes / 60);
+  if (hours < 24) return future ? `in ${hours}h` : `${hours}h ago`;
   const days = Math.round(hours / 24);
-  return `${days}d ago`;
+  return future ? `in ${days}d` : `${days}d ago`;
 }
 
 export function titleCase(value: string | null | undefined): string {

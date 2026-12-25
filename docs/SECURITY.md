@@ -40,11 +40,15 @@ checklist at the end remains mandatory.
   the same 202 response regardless of whether the account exists.
 
 ### Password recovery status
-**Architecturally prepared, not fully implemented as email delivery.** There is
-no SMTP/email integration. `POST /api/auth/password-reset/request` returns a
-generic 202 and records an audit event; `POST /api/auth/users/{id}/reset-token`
-(OWNER/ADMIN only) returns a one-time token to deliver out-of-band, consumed by
-`POST /api/auth/password-reset/confirm`. `PASSWORD_RESET_ENABLED` is off by
+`POST /api/auth/password-reset/request` returns a generic 202 and records an
+audit event. When `PASSWORD_RESET_ENABLED=true` and SMTP is configured
+(`SMTP_HOST`/`SMTP_USER`/`SMTP_PASSWORD`/`SMTP_FROM`, backend env only), the
+one-time token is emailed to the account owner (with a `/reset-password` link
+when `FRONTEND_URL` is set); sending runs as a background task and never
+changes the response. Without SMTP, tokens are delivered out-of-band:
+`POST /api/auth/users/{id}/reset-token` (OWNER/ADMIN only) returns a one-time
+token, consumed by `POST /api/auth/password-reset/confirm` (frontend:
+`/forgot-password` and `/reset-password`). `PASSWORD_RESET_ENABLED` is off by
 default. Email verification (`is_verified`) is also an architectural hook.
 
 ## 3. RBAC roles and permissions
@@ -131,9 +135,9 @@ from write limits), auth 10/min, recovery 5/hour, expensive research 20/min.
 
 ## 9. Known limitations (not production-complete)
 
-- **Password reset email delivery and email verification are architectural
-  hooks only** — no SMTP/provider integration; out-of-band admin token display
-  is the only usable recovery path today.
+- **Email verification is an architectural hook only** (`is_verified` is not
+  enforced). Password-reset email delivery exists via SMTP, but resets still
+  rely on admins issuing tokens out-of-band when SMTP is not configured.
 - **CSRF double-submit protects cookie auth**, but production must terminate
   HTTPS and set exact `TRUSTED_HOSTS` / `CORS_ORIGINS`.
 - **FCM device tokens remain plaintext** in `user_settings.push_tokens` because

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ALL_NAV_ITEMS } from "@/components/layout/nav";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { useApi } from "@/hooks/useApi";
 import { api, getStoredApiKey } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -69,10 +69,13 @@ export function Topbar({ onMenu }: { onMenu: () => void }) {
         )}
         {publicSettings?.demo_mode ? <Badge variant="demo">demo mode</Badge> : null}
         {user ? <Badge variant="outline">{user.role}</Badge> : null}
-        <Link to="/settings" title={user ? "Account & security" : hasKey ? "API key configured" : "No API key configured"}>
-          <Button variant="ghost" size="icon" aria-label={user ? "Account and security settings" : "API key settings"}>
-            <KeyRound className={user || hasKey ? "h-4 w-4 text-bull" : "h-4 w-4 text-muted"} />
-          </Button>
+        <Link
+          to="/settings"
+          title={user ? "Account & security" : hasKey ? "API key configured" : "No API key configured"}
+          aria-label={user ? "Account and security settings" : "API key settings"}
+          className={buttonVariants({ variant: "ghost", size: "icon" })}
+        >
+          <KeyRound className={user || hasKey ? "h-4 w-4 text-bull" : "h-4 w-4 text-muted"} />
         </Link>
         {user ? (
           <Button
@@ -88,10 +91,12 @@ export function Topbar({ onMenu }: { onMenu: () => void }) {
             <LogOut className="h-4 w-4" />
           </Button>
         ) : null}
-        <Link to="/notifications" aria-label="Notifications">
-          <Button variant="ghost" size="icon">
-            <Bell className="h-4 w-4" />
-          </Button>
+        <Link
+          to="/notifications"
+          aria-label="Notifications"
+          className={buttonVariants({ variant: "ghost", size: "icon" })}
+        >
+          <Bell className="h-4 w-4" />
         </Link>
       </div>
     </header>

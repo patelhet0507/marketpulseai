@@ -1,5 +1,5 @@
 /* MarketPulse AI app-shell worker. Authenticated API responses are never cached. */
-const CACHE = "marketpulse-shell-v2";
+const CACHE = "marketpulse-shell-v3";
 const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icons/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -29,7 +29,14 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/auth/") || url.pathname.includes("firebase-messaging-sw.js")) return;
 
   if (request.mode === "navigate") {
-    event.respondWith(fetch(request).catch(() => caches.match("/index.html")));
+    // SPA fallback: if the static host answers a navigation (reload / direct
+    // entry / native form post) with 404 instead of index.html, serve the
+    // cached shell so client routing takes over.
+    event.respondWith(
+      fetch(request)
+        .then((response) => (response.ok ? response : caches.match("/index.html").then((hit) => hit ?? response)))
+        .catch(() => caches.match("/index.html")),
+    );
     return;
   }
   const staticAsset = url.pathname.startsWith("/assets/") || url.pathname.startsWith("/icons/") ||

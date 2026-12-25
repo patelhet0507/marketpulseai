@@ -20,7 +20,7 @@ are grouping aids for reviewers, not verified facts about the reports.
 
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.events import EventCluster, NewsEvent
@@ -173,11 +173,4 @@ def cluster_for_event(db: Session, event: NewsEvent) -> tuple[EventCluster | Non
     if cluster is None:
         return None, [event]
     return cluster, cluster_members(db, cluster.id)
-
-
-def cluster_counts(db: Session) -> dict[str, int]:
-    total = db.scalar(select(func.count()).select_from(EventCluster)) or 0
-    multi = db.scalar(
-        select(func.count()).select_from(EventCluster).where(EventCluster.member_count > 1)
-    ) or 0
-    return {"clusters": int(total), "multi_report_clusters": int(multi)}
+{}

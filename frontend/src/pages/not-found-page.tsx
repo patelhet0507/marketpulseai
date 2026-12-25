@@ -1,6 +1,6 @@
 import { Compass } from "lucide-react";
 import { Link } from "react-router-dom";
-import { Button } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 
 export default function NotFoundPage() {
@@ -11,8 +11,8 @@ export default function NotFoundPage() {
         title="Route not found"
         description="This page does not exist in the terminal."
         action={
-          <Link to="/">
-            <Button variant="secondary" size="sm">Back to overview</Button>
+          <Link to="/" className={buttonVariants({ variant: "secondary", size: "sm" })}>
+            Back to overview
           </Link>
         }
       />

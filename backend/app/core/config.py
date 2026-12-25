@@ -30,11 +30,12 @@ class Settings(BaseSettings):
     # Database
     database_url: str = f"sqlite:///{(BACKEND_DIR / 'marketpulse.db').as_posix()}"
     echo_sql: bool = False
-    db_pool_size: int = 5
-    db_max_overflow: int = 10
+    db_pool_size: int = 3
+    db_max_overflow: int = 2
     db_pool_timeout: int = 30
     db_pool_recycle: int = 1800
     db_connect_timeout: int = 10
+    db_idle_in_transaction_seconds: int = 300
     db_statement_timeout_ms: int | None = None
 
     # Logging
@@ -59,12 +60,23 @@ class Settings(BaseSettings):
     auth_audience: str = "marketpulse-ai-api"
     access_token_ttl_seconds: int = 900
     refresh_token_ttl_seconds: int = 604800
-    registration_enabled: bool = False
+    registration_enabled: bool = True
     auth_require_activation: bool = False
     password_reset_enabled: bool = False
     password_min_length: int = 12
     password_max_length: int = 128
     bcrypt_rounds: int = 12
+    # SMTP delivery for account recovery emails (password reset tokens).
+    # When smtp_host/user/password/from are unset, emails are skipped.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_use_tls: bool = True
+    # Public frontend origin used to build password-reset links in emails,
+    # e.g. https://your-app.vercel.app (no trailing slash).
+    frontend_url: str = ""
     cookie_auth_enabled: bool = True
     auth_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     auth_cookie_secure: bool | None = None  # defaults to is_production
@@ -175,7 +187,9 @@ class Settings(BaseSettings):
     @property
     def auth_required(self) -> bool:
         """Whether interactive users must authenticate (legacy API key or accounts)."""
-        return self.is_production or bool(self.api_key) or self.registration_enabled or bool(self.auth_secret_key_set)
+        # registration_enabled only gates the /auth/register endpoint; it does
+        # not force authentication of existing endpoints.
+        return self.is_production or bool(self.api_key) or bool(self.auth_secret_key_set)
 
     @property
     def auth_secret_key_set(self) -> bool:

@@ -29,7 +29,7 @@ python -m app.cli create-token --name colab --scopes ml:read,ml:write
 |---|---|---|---|
 | GET | `/auth/config` | none | Public login/registration/password policy configuration |
 | POST | `/auth/login` | none | Password login; sets HttpOnly cookies, returns short-lived access token + CSRF token |
-| POST | `/auth/register` | none | VIEWER registration (requires `REGISTRATION_ENABLED=true`) |
+| POST | `/auth/register` | none | VIEWER registration (enabled by default via `REGISTRATION_ENABLED=true`) |
 | POST | `/auth/refresh` | refresh cookie | Rotates single-use refresh token; revokes family on reuse |
 | POST | `/auth/logout` | user | Revokes session and clears cookies |
 | GET | `/auth/me` | user | Current user, role and effective permissions (never password hash) |

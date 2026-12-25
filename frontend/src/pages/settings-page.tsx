@@ -193,6 +193,7 @@ export default function SettingsPage() {
                 {editing === setting.key ? (
                   <div className="mt-2 space-y-2">
                     <textarea
+                      aria-label={`JSON value for setting ${setting.key}`}
                       value={draft}
                       onChange={(event) => setDraft(event.target.value)}
                       rows={6}
@@ -243,7 +244,7 @@ export default function SettingsPage() {
       </Section>
 
       <div className="rounded-lg border border-line bg-panel2 px-4 py-3 text-[11px] leading-5 text-muted">
-        <p className="font-medium text-ink">Research-only guarantee</p>
+        <p className="font-medium text-ink">Research-only scope</p>
         MarketPulse AI never places orders or connects to a brokerage account. Predictions are research outputs, not
         investment advice. {titleCase("all external content is treated as untrusted data")}.
       </div>

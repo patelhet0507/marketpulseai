@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
@@ -52,6 +52,7 @@ from app.services.auth import (
     revoke_session,
     rotate_refresh,
 )
+from app.services.email import send_password_reset_email
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -257,13 +258,16 @@ def change_own_password(
 
 
 @router.post("/password-reset/request", status_code=status.HTTP_202_ACCEPTED)
-def request_password_reset(payload: PasswordResetRequest, request: Request, db: DbSession, settings: SettingsDep):
+def request_password_reset(payload: PasswordResetRequest, request: Request, db: DbSession, settings: SettingsDep, background_tasks: BackgroundTasks):
     # Identical response regardless of whether the account exists.
     message = {"detail": "If the account exists and recovery is enabled, a one-time reset token has been issued."}
     if settings.password_reset_enabled:
         user = db.scalar(select(User).where(User.email == str(payload.email).strip().lower()))
         if user is not None and user.is_active:
-            create_reset_token(db, settings, user, requested_by="self-service", request=request)
+            token = create_reset_token(db, settings, user, requested_by="self-service", request=request)
+            # Deliver out-of-band by email when SMTP is configured; failures
+            # are logged inside the mailer and never change this response.
+            background_tasks.add_task(send_password_reset_email, settings, to=user.email, token=token)
         else:
             audit_request(
                 db, request, actor="unknown", action="auth.password_reset.request", outcome="FAILURE",

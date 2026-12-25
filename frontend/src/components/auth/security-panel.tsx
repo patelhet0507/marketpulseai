@@ -35,7 +35,10 @@ export function SecurityPanel() {
   const keys = useApi(() => api.get<PersonalApiKey[]>("/auth/api-keys"), []);
   const users = useApi(() => api.get<UserProfile[]>("/auth/users"), []);
 
-  const wrap = async (action: () => Promise<void>) => {
+  const wrap = async (action: () => Promise<void>, event?: FormEvent) => {
+    // Forms must never perform a native submit: that reloads the page at the
+    // current URL (which static hosts answer with a 404).
+    event?.preventDefault();
     setError(null);
     setNotice(null);
     try {
@@ -106,7 +109,7 @@ export function SecurityPanel() {
               setCurrentPassword("");
               setNewPassword("");
               setNotice("Password changed; all active sessions were revoked. Please sign in again.");
-            })}>
+            }, e)}>
               <div>
                 <Label htmlFor="cur-pw">Current password</Label>
                 <Input id="cur-pw" type="password" autoComplete="current-password" required value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} />
@@ -169,13 +172,13 @@ export function SecurityPanel() {
                 setOneTimeSecret(created.token ?? null);
                 setKeyName("");
                 keys.refetch();
-              })}>
-                <Input placeholder="Key name" required minLength={2} value={keyName} onChange={(e) => setKeyName(e.target.value)} />
-                <Select value={keyScope} onChange={(e) => setKeyScope(e.target.value as (typeof KEY_SCOPES)[number])}>
+              }, e)}>
+                <Input placeholder="Key name" aria-label="API key name" required minLength={2} value={keyName} onChange={(e) => setKeyName(e.target.value)} />
+                <Select aria-label="API key scope" value={keyScope} onChange={(e) => setKeyScope(e.target.value as (typeof KEY_SCOPES)[number])}>
                   {KEY_SCOPES.map((s) => <option key={s} value={s}>{s}</option>)}
                 </Select>
                 <div className="flex gap-1">
-                  <Input type="number" min={1} max={365} value={keyDays} onChange={(e) => setKeyDays(Number(e.target.value))} />
+                  <Input type="number" aria-label="Key expiry in days" min={1} max={365} value={keyDays} onChange={(e) => setKeyDays(Number(e.target.value))} />
                   <Button type="submit" size="sm">Create</Button>
                 </div>
               </form>
@@ -195,12 +198,12 @@ export function SecurityPanel() {
                       </p>
                     </div>
                     <div className="flex gap-1">
-                      <Button size="sm" variant="ghost" title="Rotate" onClick={() => wrap(async () => {
+                      <Button size="sm" variant="ghost" title="Rotate" aria-label={`Rotate API key ${k.name}`} onClick={() => wrap(async () => {
                         const rotated = await api.post<PersonalApiKey>(`/auth/api-keys/${k.id}/rotate`);
                         setOneTimeSecret(rotated.token ?? null);
                         keys.refetch();
                       })}><RefreshCw className="h-3.5 w-3.5" /></Button>
-                      <Button size="sm" variant="ghost" title="Revoke" onClick={() => wrap(async () => {
+                      <Button size="sm" variant="ghost" title="Revoke" aria-label={`Revoke API key ${k.name}`} onClick={() => wrap(async () => {
                         await api.delete(`/auth/api-keys/${k.id}`);
                         keys.refetch();
                       })}><Trash2 className="h-3.5 w-3.5" /></Button>
@@ -225,12 +228,12 @@ export function SecurityPanel() {
                 setNewUser({ email: "", display_name: "", password: "", role: "VIEWER" });
                 users.refetch();
                 setNotice("User created.");
-              })}>
-                <Input placeholder="Email" type="email" required value={newUser.email} onChange={(e) => setNewUser({ ...newUser, email: e.target.value })} />
-                <Input placeholder="Display name" required value={newUser.display_name} onChange={(e) => setNewUser({ ...newUser, display_name: e.target.value })} />
-                <Input placeholder="Temporary password" type="password" required minLength={12} value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.target.value })} />
+              }, e)}>
+                <Input placeholder="Email" aria-label="New user email" type="email" required value={newUser.email} onChange={(e) => setNewUser({ ...newUser, email: e.target.value })} />
+                <Input placeholder="Display name" aria-label="New user display name" required value={newUser.display_name} onChange={(e) => setNewUser({ ...newUser, display_name: e.target.value })} />
+                <Input placeholder="Temporary password" aria-label="New user temporary password" type="password" required minLength={12} value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.target.value })} />
                 <div className="flex gap-1">
-                  <Select value={newUser.role} onChange={(e) => setNewUser({ ...newUser, role: e.target.value as Role })}>
+                  <Select aria-label="New user role" value={newUser.role} onChange={(e) => setNewUser({ ...newUser, role: e.target.value as Role })}>
                     {ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
                   </Select>
                   <Button type="submit" size="sm">Add</Button>

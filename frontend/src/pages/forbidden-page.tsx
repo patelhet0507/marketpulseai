@@ -1,6 +1,6 @@
 import { ShieldAlert } from "lucide-react";
 import { Link } from "react-router-dom";
-import { Button } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 export default function ForbiddenPage({ requiredPermission }: { requiredPermission?: string }) {
@@ -20,8 +20,8 @@ export default function ForbiddenPage({ requiredPermission }: { requiredPermissi
           <p className="text-xs">
             Permissions are enforced by the backend API; contact an administrator if you need access.
           </p>
-          <Link to="/">
-            <Button variant="secondary" size="sm">Return to overview</Button>
+          <Link to="/" className={buttonVariants({ variant: "secondary", size: "sm" })}>
+            Return to overview
           </Link>
         </CardContent>
       </Card>

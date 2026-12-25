@@ -26,7 +26,7 @@ import type {
   StockIntelligence,
   Watchlist,
 } from "@/lib/types";
-import { formatCompact, formatNumber, formatPercent, formatPrice, formatSignedPercent, relativeTime, titleCase } from "@/lib/utils";
+import { formatCompact, formatDate, formatNumber, formatPercent, formatPrice, formatSignedPercent, relativeTime, titleCase } from "@/lib/utils";
 
 function humanDuration(seconds?: number | null): string {
   if (seconds == null) return "—";
@@ -149,7 +149,7 @@ export default function StockDetailPage() {
           <div className="flex flex-wrap items-center gap-2">
             {(watchlists ?? []).length > 0 ? (
               <>
-                <Select value={watchlistId} onChange={(e) => setWatchlistId(e.target.value)} className="h-8 w-44 text-xs">
+                <Select value={watchlistId} aria-label="Watchlist to add this instrument to" onChange={(e) => setWatchlistId(e.target.value)} className="h-8 w-44 text-xs">
                   <option value="">Add to watchlist…</option>
                   {(watchlists ?? []).map((watchlist) => (
                     <option key={watchlist.id} value={watchlist.id}>{watchlist.name}</option>
@@ -191,6 +191,17 @@ export default function StockDetailPage() {
         <div className="px-2 py-3">
           <PriceChart bars={prices.bars} />
         </div>
+        <p className="border-t border-line/60 px-4 py-2 text-[10px] leading-4 text-muted">
+          Daily bars ·{" "}
+          {prices.bars.length > 0
+            ? `${formatDate(prices.bars[0].timestamp)} → ${formatDate(prices.bars[prices.bars.length - 1].timestamp)}`
+            : "no stored period"}{" "}
+          · sources: {Object.keys(quality.sources ?? {}).join(", ") || latest?.source || "none stored"} ·{" "}
+          {latest?.is_synthetic
+            ? "synthetic demo bars (excluded from real evaluation)"
+            : "stored bars; delayed where the provider is delayed - never real-time claims"}{" "}
+          · exchange timezone {instrument.timezone ?? "unknown"}
+        </p>
         <div className="flex flex-wrap items-center gap-2 border-t border-line/60 px-4 py-2.5">
           <Button size="sm" variant="secondary" onClick={fetchPrices} disabled={priceBusy}>
             <Download className="h-3.5 w-3.5" /> Fetch from Yahoo (delayed)

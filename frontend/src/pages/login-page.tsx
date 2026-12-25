@@ -83,6 +83,11 @@ export default function LoginPage() {
                   Need an account? <Link to="/register" className="text-accent hover:underline">Create one</Link>
                 </p>
               ) : null}
+              {config?.password_reset_enabled ? (
+                <p className="text-center text-xs text-muted">
+                  <Link to="/forgot-password" className="text-accent hover:underline">Forgot your password?</Link>
+                </p>
+              ) : null}
               {!config?.auth_required ? (
                 <p className="text-center text-[11px] text-muted">
                   Authentication is not required in this local development instance.{" "}

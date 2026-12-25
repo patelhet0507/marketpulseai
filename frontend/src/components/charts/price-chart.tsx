@@ -86,5 +86,13 @@ export function PriceChart({ bars, height = 320 }: { bars: PriceBar[]; height?: 
       </div>
     );
   }
-  return <div ref={containerRef} className="w-full" style={{ height }} />;
+  return (
+    <div
+      ref={containerRef}
+      className="w-full"
+      style={{ height }}
+      role="img"
+      aria-label={`Candlestick price chart with volume, ${bars.length} daily bars from ${bars[0]?.source ?? "unknown source"}`}
+    />
+  );
 }

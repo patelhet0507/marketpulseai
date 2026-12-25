@@ -175,8 +175,8 @@ Database pooling (`app/db/session.py`): `pool_pre_ping`, configurable
    `GET /api/settings/public` → expected flags.
 5. **Create real accounts**: bootstrap OWNER has an unusable password; use an
    OWNER session or legacy key to create named accounts, then retire shared
-   bootstrap keys. Set `REGISTRATION_ENABLED=true` only if public sign-up is
-   intended.
+   bootstrap keys. Self-service registration is enabled by default; set
+   `REGISTRATION_ENABLED=false` to disable public sign-up.
 6. **Deploy frontend** with `VITE_API_BASE_URL=https://api.your-domain.example/api`
    and SPA fallback to `index.html`. Publish `/sw.js` and
    `manifest.webmanifest` with `Cache-Control: no-cache`.

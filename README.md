@@ -119,8 +119,8 @@ cp .env.example .env           # VITE_API_BASE_URL=http://localhost:8000/api
 npm run dev                    # http://localhost:5173
 ```
 
-For multi-user setups, sign in on `/login` (or `/register` when
-`REGISTRATION_ENABLED=true`). Sessions use HttpOnly cookies with short-lived
+For multi-user setups, sign in on `/login` (or `/register`; self-service
+registration is enabled by default). Sessions use HttpOnly cookies with short-lived
 in-memory access tokens and double-submit CSRF; personal API keys and active
 sessions are managed in **Settings → Account & security**. Legacy single-user
 deployments can still paste `API_KEY` into **Settings → API access** (sent as
@@ -144,7 +144,7 @@ Key variables:
 |---|---|
 | `DATABASE_URL` | PostgreSQL in production; SQLite allowed for dev/tests |
 | `AUTH_SECRET_KEY` | Required in production; signs access/refresh JWTs (32+ random bytes) |
-| `REGISTRATION_ENABLED`, `AUTH_REQUIRE_ACTIVATION`, `PASSWORD_RESET_ENABLED` | Account lifecycle switches (registration/recovery off by default) |
+| `REGISTRATION_ENABLED`, `AUTH_REQUIRE_ACTIVATION`, `PASSWORD_RESET_ENABLED` | Account lifecycle switches (registration on by default; recovery off by default) |
 | `TRUSTED_HOSTS`, `CORS_ORIGINS`, `TRUST_PROXY_HEADERS`, `MAX_REQUEST_BODY_BYTES` | Host/CORS/transport hardening |
 | `REDIS_URL`, `RATE_LIMIT_*` | Multi-instance Redis rate limiting and per-tier limits |
 | `API_KEY` | Legacy dashboard API key (`X-API-Key`) |

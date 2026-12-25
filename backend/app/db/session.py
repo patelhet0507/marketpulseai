@@ -30,9 +30,16 @@ def build_engine(settings: Settings):
         )
 
     connect_args: dict[str, object] = {"connect_timeout": settings.db_connect_timeout}
+    startup_options: list[str] = []
     if settings.db_statement_timeout_ms:
         # PostgreSQL accepts statement_timeout via startup options.
-        connect_args["options"] = f"-c statement_timeout={settings.db_statement_timeout_ms}"
+        startup_options.append(f"statement_timeout={settings.db_statement_timeout_ms}")
+    if settings.db_idle_in_transaction_seconds:
+        # Kill sessions stuck in idle transactions so pooled connections
+        # are returned instead of held open (reduces Neon usage).
+        startup_options.append(f"idle_in_transaction_session_timeout={settings.db_idle_in_transaction_seconds}")
+    if startup_options:
+        connect_args["options"] = " ".join(f"-c {opt}" for opt in startup_options)
     return create_engine(
         settings.database_url,
         echo=settings.echo_sql,

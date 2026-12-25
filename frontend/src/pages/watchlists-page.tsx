@@ -12,6 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useApi } from "@/hooks/useApi";
 import { ApiError, api, buildQuery } from "@/lib/api";
 import type { Instrument, Watchlist } from "@/lib/types";
+import { formatDateTime } from "@/lib/utils";
 
 export default function WatchlistsPage() {
   const [newName, setNewName] = useState("");
@@ -80,6 +81,7 @@ export default function WatchlistsPage() {
           }}
         >
           <Input
+            aria-label="New watchlist name"
             value={newName}
             onChange={(event) => setNewName(event.target.value)}
             placeholder="New watchlist name"
@@ -160,7 +162,7 @@ export default function WatchlistsPage() {
                           </Link>
                           <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                             {item.latest_price != null ? <span className="mono font-medium">{item.price_currency ?? ""} {item.latest_price}</span> : <span className="text-muted">No stored price</span>}
-                            {item.price_at ? <Badge variant={item.price_is_stale ? "warn" : "outline"}>{item.price_is_stale ? "stale" : "stored"} · {new Date(item.price_at).toLocaleString()}</Badge> : null}
+                            {item.price_at ? <Badge variant={item.price_is_stale ? "warn" : "outline"}>{item.price_is_stale ? "stale" : "stored"} · {formatDateTime(item.price_at)}</Badge> : null}
                             {item.price_source ? <span className="text-muted">source {item.price_source}</span> : null}
                             {item.price_is_synthetic ? <Badge variant="demo">demo price</Badge> : null}
                           </div>

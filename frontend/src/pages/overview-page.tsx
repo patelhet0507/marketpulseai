@@ -27,7 +27,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useApi } from "@/hooks/useApi";
 import { api } from "@/lib/api";
 import type { DataQuality, MarketCoverage, Overview } from "@/lib/types";
-import { formatNumber, relativeTime, titleCase } from "@/lib/utils";
+import { formatChangePct, formatNumber, relativeTime, titleCase } from "@/lib/utils";
 
 function statusVariant(label: string) {
   if (label === "REAL DATA") return "bull" as const;
@@ -109,7 +109,7 @@ function IndexGrid({ overview }: { overview: Overview }) {
               {index.change_pct != null ? (
                 <span className={`mono flex items-center text-[11px] ${up ? "text-bull" : "text-bear"}`}>
                   {up ? <ArrowUpRight className="h-3 w-3" /> : <ArrowDownRight className="h-3 w-3" />}
-                  {index.change_pct.toFixed(2)}%
+                  {formatChangePct(index.change_pct)}
                 </span>
               ) : (
                 <span className="text-[10px] text-muted">no change data</span>

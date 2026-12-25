@@ -127,25 +127,27 @@ export default function StockExplorerPage() {
           <div className="relative min-w-[220px] flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
             <Input
+              aria-label="Search instruments by ticker or company name"
               value={q}
               onChange={(event) => setQ(event.target.value)}
               placeholder="e.g. RELIANCE, Apple, NVDA"
               className="pl-8"
             />
           </div>
-          <Select value={exchange} onChange={(e) => { setExchange(e.target.value); setOffset(0); }} className="w-auto">
+          <Select value={exchange} aria-label="Filter instruments by exchange" onChange={(e) => { setExchange(e.target.value); setOffset(0); }} className="w-auto">
             <option value="">All exchanges</option>
             {(exchanges ?? []).map((item) => (
               <option key={item.id} value={item.code}>{item.code}</option>
             ))}
           </Select>
           <Input
+            aria-label="Filter instruments by sector"
             value={sector}
             onChange={(event) => { setSector(event.target.value); setOffset(0); }}
             placeholder="Sector"
             className="w-36"
           />
-          <Select value={assetType} onChange={(e) => { setAssetType(e.target.value); setOffset(0); }} className="w-auto">
+          <Select value={assetType} aria-label="Filter instruments by asset type" onChange={(e) => { setAssetType(e.target.value); setOffset(0); }} className="w-auto">
             <option value="">All asset types</option>
             {["equity", "index", "etf", "adr", "gdr", "bond", "fund", "commodity", "fx", "other"].map((type) => (
               <option key={type} value={type}>{type}</option>

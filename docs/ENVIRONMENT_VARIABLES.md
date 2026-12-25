@@ -26,11 +26,12 @@ must live in a secret manager / gitignored `.env`.
 | `API_PREFIX` | `/api` | No | — | API route prefix |
 | `DATABASE_URL` | `sqlite:///./marketpulse.db` | **Yes** | **Yes** (contains password) | `postgresql+psycopg://user:pass@host:5432/db?sslmode=require`; SQLite dev/test only |
 | `ECHO_SQL` | `false` | No | — | SQLAlchemy SQL echo; keep false |
-| `DB_POOL_SIZE` | `5` | No | — | PostgreSQL base pool size |
-| `DB_MAX_OVERFLOW` | `10` | No | — | Extra connections above pool size |
+| `DB_POOL_SIZE` | `3` | No | — | PostgreSQL base pool size |
+| `DB_MAX_OVERFLOW` | `2` | No | — | Extra connections above pool size |
 | `DB_POOL_TIMEOUT` | `30` | No | — | Seconds to wait for a pooled connection |
 | `DB_POOL_RECYCLE` | `1800` | No | — | Seconds before recycling connections |
 | `DB_CONNECT_TIMEOUT` | `10` | No | — | TCP connect timeout (seconds) |
+| `DB_IDLE_IN_TRANSACTION_SECONDS` | `300` | No | — | Seconds before an idle-in-transaction session is killed (returns the connection to the pool) |
 | `DB_STATEMENT_TIMEOUT_MS` | unset | No | — | Optional PostgreSQL `statement_timeout` in ms |
 | `REDIS_URL` | unset | No (recommended for multi-instance) | **Yes** if credentialed | `redis://...`; enables atomic Redis rate limiting; otherwise explicit in-memory fallback |
 
@@ -43,9 +44,16 @@ must live in a secret manager / gitignored `.env`.
 | `AUTH_AUDIENCE` | `marketpulse-ai-api` | No | — | JWT `aud` claim |
 | `ACCESS_TOKEN_TTL_SECONDS` | `900` | No | — | Access JWT lifetime (15 min) |
 | `REFRESH_TOKEN_TTL_SECONDS` | `604800` | No | — | Refresh token lifetime (7 days) |
-| `REGISTRATION_ENABLED` | `false` | No | — | Enables `POST /api/auth/register` (VIEWER role) |
+| `REGISTRATION_ENABLED` | `true` | No | — | Enables `POST /api/auth/register` (VIEWER role) |
 | `AUTH_REQUIRE_ACTIVATION` | `false` | No | — | New accounts inactive until OWNER/ADMIN activates them |
-| `PASSWORD_RESET_ENABLED` | `false` | No | — | Enables one-time out-of-band reset token workflow; no email delivery |
+| `PASSWORD_RESET_ENABLED` | `false` | No | — | Enables one-time reset token workflow (`/auth/password-reset/request` + `/confirm`); tokens are emailed when SMTP is configured, otherwise issued out-of-band by OWNER/ADMIN |
+| `SMTP_HOST` | unset | No | Yes if email enabled | SMTP server hostname (backend env only) |
+| `SMTP_PORT` | `587` | No | — | SMTP port (`587` STARTTLS or `465` implicit TLS is not used — keep `587`) |
+| `SMTP_USER` | unset | No | Yes if email enabled | SMTP username (backend env only) |
+| `SMTP_PASSWORD` | unset | No | **Yes** | SMTP password/app password (backend env only, never `VITE_`-prefixed) |
+| `SMTP_FROM` | unset | No | Yes if email enabled | From address shown on recovery emails |
+| `SMTP_USE_TLS` | `true` | No | — | STARTTLS before login |
+| `FRONTEND_URL` | unset | No | — | Public frontend origin for reset links in emails, e.g. `https://your-app.vercel.app` |
 | `PASSWORD_MIN_LENGTH` | `12` | No | — | Minimum password length |
 | `PASSWORD_MAX_LENGTH` | `128` | No | — | Maximum password length |
 | `BCRYPT_ROUNDS` | `12` | No | — | bcrypt cost (clamped 10–16) |

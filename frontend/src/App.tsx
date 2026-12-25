@@ -8,6 +8,7 @@ import ColabPanelPage from "@/pages/colab-panel-page";
 import ConnectorHealthPage from "@/pages/connector-health-page";
 import EventDetailPage from "@/pages/event-detail-page";
 import FeedPage from "@/pages/feed-page";
+import ForgotPasswordPage from "@/pages/forgot-password-page";
 import ForbiddenPage from "@/pages/forbidden-page";
 import LoginPage from "@/pages/login-page";
 import MarketsPage from "@/pages/markets-page";
@@ -19,6 +20,7 @@ import OverviewPage from "@/pages/overview-page";
 import PredictionCentrePage from "@/pages/prediction-centre-page";
 import PredictionDetailPage from "@/pages/prediction-detail-page";
 import RegisterPage from "@/pages/register-page";
+import ResetPasswordPage from "@/pages/reset-password-page";
 import ReviewPage from "@/pages/review-page";
 import SettingsPage from "@/pages/settings-page";
 import SourcesPage from "@/pages/sources-page";
@@ -34,6 +36,8 @@ export default function App() {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
+        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route element={<ProtectedRoute />}>
           <Route element={<AppShell />}>
             <Route path="/" element={<OverviewPage />} />

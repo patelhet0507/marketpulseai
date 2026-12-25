@@ -14,7 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useApi } from "@/hooks/useApi";
 import { ApiError, api } from "@/lib/api";
 import type { Exchange, ImportReport, Instrument, MarketCoverage, MarketIndex } from "@/lib/types";
-import { formatDateTime, formatNumber, relativeTime, titleCase } from "@/lib/utils";
+import { formatChangePct, formatDateTime, formatNumber, relativeTime, titleCase } from "@/lib/utils";
 
 function providerStateVariant(state: string) {
   if (state === "FAILED_LAST_ATTEMPT") return "critical" as const;
@@ -266,7 +266,7 @@ export default function MarketsPage() {
                     {index.change_pct != null ? (
                       <span className={`mono flex items-center text-[11px] ${up ? "text-bull" : "text-bear"}`}>
                         {up ? <ArrowUpRight className="h-3 w-3" /> : <ArrowDownRight className="h-3 w-3" />}
-                        {index.change_pct.toFixed(2)}%
+                        {formatChangePct(index.change_pct)}
                       </span>
                     ) : null}
                   </div>
@@ -326,12 +326,13 @@ export default function MarketsPage() {
         action={
           <div className="flex gap-2">
             <Input
+              aria-label="Filter instruments by ticker or name"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Filter ticker/name"
               className="h-8 w-40 text-xs"
             />
-            <Select value={exchangeFilter} onChange={(e) => setExchangeFilter(e.target.value)} className="h-8 w-auto text-xs">
+            <Select value={exchangeFilter} aria-label="Filter instruments by exchange" onChange={(e) => setExchangeFilter(e.target.value)} className="h-8 w-auto text-xs">
               <option value="">All exchanges</option>
               {(exchanges ?? []).map((exchange) => (
                 <option key={exchange.id} value={exchange.code}>

@@ -193,6 +193,7 @@ export default function PredictionCentrePage() {
                       {invalidatingId === prediction.id ? (
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Input
+                            aria-label={`Invalidation reason for prediction by ${prediction.ticker ?? "model"}`}
                             value={invalidationReason}
                             onChange={(event) => setInvalidationReason(event.target.value)}
                             placeholder="Reason (required, min 5 chars)"

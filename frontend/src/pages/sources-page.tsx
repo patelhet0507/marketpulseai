@@ -134,8 +134,8 @@ export default function SourcesPage() {
       {actionError ? <ErrorState message={actionError} /> : null}
 
       <Card className="flex flex-wrap items-center gap-2 p-3">
-        <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter by name or key" className="max-w-xs" />
-        <Select value={category} onChange={(e) => setCategory(e.target.value)} className="w-auto">
+        <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter by name or key" aria-label="Filter sources by name or key" className="max-w-xs" />
+        <Select value={category} aria-label="Filter sources by category" onChange={(e) => setCategory(e.target.value)} className="w-auto">
           <option value="">All categories</option>
           {categories.map((item) => (
             <option key={item} value={item}>{titleCase(item)}</option>

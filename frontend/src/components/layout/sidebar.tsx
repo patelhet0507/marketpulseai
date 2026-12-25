@@ -1,4 +1,5 @@
 import { LogOut, X } from "lucide-react";
+import { useEffect } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { BrandMark } from "@/components/layout/brand";
 import { NAV_GROUPS } from "@/components/layout/nav";
@@ -9,6 +10,15 @@ import { cn } from "@/lib/utils";
 
 export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { user, hasPermission, logout } = useAuth();
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
   const navigate = useNavigate();
   return (
     <>
@@ -43,7 +53,7 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
             if (visible.length === 0) return null;
             return (
             <div key={group.label}>
-              <p className="mb-1.5 px-2 text-[9px] font-semibold uppercase tracking-[0.16em] text-muted/60">
+              <p className="mb-1.5 px-2 text-[9px] font-semibold uppercase tracking-[0.16em] text-muted">
                 {group.label}
               </p>
               <ul className="space-y-0.5">
