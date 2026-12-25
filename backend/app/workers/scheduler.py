@@ -28,6 +28,7 @@ import asyncio
 import socket
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select, text, update
@@ -52,8 +53,28 @@ from app.services.reliability import AlertService, JobReliabilityService, build_
 
 logger = get_logger(__name__)
 
+def _load_host_id() -> str:
+    """Load or generate a persistent host ID for lease ownership.
+
+    The host ID is persisted to a file so it survives restarts/redeploys.
+    A fresh UUID is generated only on first use.
+    """
+    try:
+        if _host_id_file.exists():
+            return _host_id_file.read_text().strip()
+    except Exception:
+        pass
+    new_id = f"{socket.gethostname()[:100]}-{uuid.uuid4().hex[:6]}"
+    try:
+        _host_id_file.write_text(new_id)
+    except Exception:
+        pass
+    return new_id
+
+
 _scheduler = None
-_host_id = f"{socket.gethostname()[:100]}-{uuid.uuid4().hex[:6]}"
+_host_id_file = Path(__file__).resolve().parents[2] / ".scheduler_host_id"
+_host_id = _load_host_id()
 _job_stats: dict[str, dict[str, Any]] = {}
 _startup_info: dict[str, Any] = {"stale_recovered": 0, "duplicate_rejected": False}
 

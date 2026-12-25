@@ -20,7 +20,7 @@ from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-EXEMPT_PATHS = frozenset({"/", "/docs", "/redoc", "/openapi.json", "/api/health"})
+EXEMPT_PATHS = frozenset({"/", "/docs", "/redoc", "/openapi.json", "/api/health", "/api/health/live", "/api/health/ready"})
 RESEARCH_WRITE_PATHS = frozenset({
     "/api/predictions/evaluate-pending",
     "/api/predictions/maturity/run",
