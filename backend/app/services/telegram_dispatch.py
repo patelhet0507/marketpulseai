@@ -23,7 +23,7 @@ from app.core.config import Settings
 from app.core.logging import sanitize_log_text
 from app.db.base import utcnow
 from app.models.market import Exchange, Instrument, PriceBar
-from app.models.telegram import TelegramDelivery, TelegramLink, TelegramPreference
+from app.models.telegram import TelegramDelivery, TelegramGroupDelivery, TelegramIdentity, TelegramLink, TelegramPreference
 from app.models.user import Notification, Watchlist, WatchlistItem
 from app.services.notifications import in_quiet_hours
 from app.services.telegram import (
@@ -196,6 +196,124 @@ _TRIGGER_CATEGORY = {
     "data_quality_warning": "health",
 }
 
+# Privacy classification: only platform-wide / shared-market-intelligence
+# notifications may be published to the common group. Account-specific
+# content (watchlist-triggered alerts, personal settings/activity) never
+# crosses over unless a producer explicitly marks meta.community_safe.
+GROUP_SAFE_TRIGGERS = frozenset(_TRIGGER_CATEGORY)
+
+PRIORITY_MARKERS = {
+    "CRITICAL": "🚨 CRITICAL",
+    "HIGH": "🔶 HIGH",
+    "NORMAL": "🔵 MEDIUM",
+    "MEDIUM": "🔵 MEDIUM",
+    "LOW": "⚪ LOW",
+}
+
+
+def is_group_safe(notification: Notification) -> bool:
+    meta = notification.meta or {}
+    if meta.get("community_safe") is True:
+        return True
+    trigger = str(meta.get("trigger") or "event")
+    return trigger in GROUP_SAFE_TRIGGERS
+
+
+def enqueue_group_alert(
+    db: Session,
+    settings: Settings,
+    *,
+    dedup_key: str,
+    category: str,
+    priority: str,
+    title: str,
+    body: str,
+    notification_id: str | None = None,
+    meta: dict | None = None,
+) -> TelegramGroupDelivery | None:
+    """Queue one centralized-group delivery (all priorities, no per-user prefs)."""
+    group_id = (settings.telegram_group_chat_id or "").strip()
+    if not group_id:
+        return None
+    dedup = dedup_key[:255]
+    existing = db.scalar(select(TelegramGroupDelivery).where(TelegramGroupDelivery.dedup_key == dedup))
+    if existing is not None:
+        return existing
+    row = TelegramGroupDelivery(
+        notification_id=notification_id,
+        group_chat_id=group_id,
+        dedup_key=dedup,
+        category=category,
+        priority=normalize_priority(priority),
+        title=str(sanitize_log_text(title))[:512],
+        body=str(sanitize_log_text(body))[:8000],
+        status="pending",
+        scheduled_for=utcnow(),
+        meta=dict(meta or {}),
+    )
+    try:
+        with db.begin_nested():
+            db.add(row)
+            db.flush()
+    except IntegrityError:
+        db.rollback()
+        return db.scalar(select(TelegramGroupDelivery).where(TelegramGroupDelivery.dedup_key == dedup))
+    return row
+
+
+def format_group_message(row: TelegramGroupDelivery) -> str:
+    marker = PRIORITY_MARKERS.get(row.priority, row.priority)
+    return f"{esc(marker)} · {esc(row.category)}\n<b>{esc(row.title)}</b>\n\n{esc(row.body)}\n\n<i>{esc(FOOTER)}</i>"
+
+
+async def process_group_pending(db: Session, settings: Settings, client, *, limit: int = 20) -> dict:
+    """Send due centralized-group deliveries via the platform bot."""
+    counts = {"sent": 0, "failed": 0, "deferred": 0, "suppressed": 0}
+    group_id = (settings.telegram_group_chat_id or "").strip()
+    if not group_id or not getattr(client, "configured", False):
+        return {**counts, "skipped": "telegram group not configured"}
+    now = utcnow()
+    rows = db.scalars(
+        select(TelegramGroupDelivery)
+        .where(TelegramGroupDelivery.status == "pending", TelegramGroupDelivery.scheduled_for <= now)
+        .order_by(TelegramGroupDelivery.scheduled_for.asc())
+        .limit(limit)
+    ).all()
+    for row in rows:
+        try:
+            message_id = None
+            for chunk in split_message(format_group_message(row)):
+                sent = await client.send_message(group_id, chunk)
+                if message_id is None:
+                    message_id = str(sent.get("message_id") or "") or None
+            row.status = "sent"
+            row.sent_at = utcnow()
+            row.attempts += 1
+            row.last_error = None
+            row.provider_message_id = message_id
+            counts["sent"] += 1
+        except TelegramRateLimited as exc:
+            row.attempts += 1
+            row.last_error = str(sanitize_log_text(exc))[:500]
+            if row.attempts >= settings.telegram_max_send_attempts:
+                row.status = "failed"
+                counts["failed"] += 1
+            else:
+                row.scheduled_for = utcnow() + timedelta(seconds=min(max(exc.retry_after or 60.0, 1.0), 600.0))
+                counts["deferred"] += 1
+        except TelegramError as exc:
+            row.attempts += 1
+            row.last_error = str(sanitize_log_text(exc))[:500]
+            if row.attempts >= settings.telegram_max_send_attempts:
+                row.status = "failed"
+                counts["failed"] += 1
+            else:
+                row.scheduled_for = utcnow() + timedelta(seconds=2 ** row.attempts)
+                counts["deferred"] += 1
+        db.flush()
+    db.commit()
+    return counts
+
 
 def enqueue_for_notification(db: Session, settings: Settings, notification: Notification) -> TelegramDelivery | None:
     """Bridge an existing in-app notification into the Telegram queue."""
@@ -206,7 +324,7 @@ def enqueue_for_notification(db: Session, settings: Settings, notification: Noti
             return None
     trigger = str((notification.meta or {}).get("trigger") or "event")
     category = _TRIGGER_CATEGORY.get(trigger, "system")
-    return enqueue_alert(
+    delivery = enqueue_alert(
         db,
         settings,
         user_id=notification.user_id,
@@ -223,6 +341,22 @@ def enqueue_for_notification(db: Session, settings: Settings, notification: Noti
             "instrument_id": (notification.meta or {}).get("instrument_id"),
         },
     )
+    # Centralized group: community-safe notifications go to the common
+    # group at EVERY priority (no per-user preference filtering). Private
+    # account-specific notifications never cross over.
+    if is_group_safe(notification):
+        enqueue_group_alert(
+            db,
+            settings,
+            dedup_key=f"group:notification:{notification.id}",
+            category=category,
+            priority=notification.priority,
+            title=notification.title,
+            body=notification.body,
+            notification_id=notification.id,
+            meta={"trigger": trigger, "instrument_id": (notification.meta or {}).get("instrument_id")},
+        )
+    return delivery
 
 
 async def process_pending(
@@ -493,5 +627,38 @@ def run_briefings(db: Session, settings: Settings, *, now: datetime | None = Non
             )
             if row is not None and row.status == "pending":
                 sent_or_queued += 1
+    # Centralized group digest: one shared briefing for the verified
+    # community (content is platform-wide market intelligence only).
+    if (settings.telegram_group_chat_id or "").strip():
+        identity = db.scalar(
+            select(TelegramIdentity)
+            .where(TelegramIdentity.status == "verified")
+            .order_by(TelegramIdentity.verified_at.asc())
+            .limit(1)
+        )
+        if identity is not None:
+            india_now = now.astimezone(ZoneInfo("Asia/Kolkata"))
+            us_now = now.astimezone(ZoneInfo("America/New_York"))
+            group_due: list[tuple[str, str]] = []
+            if india_now.weekday() < 5 and india_now.time() >= time(15, 35):
+                group_due.append((f"group:briefing:india-close:{india_now.date().isoformat()}", "India market close"))
+            if us_now.weekday() < 5 and us_now.time() >= time(16, 5):
+                group_due.append((f"group:briefing:us-close:{us_now.date().isoformat()}", "US market close"))
+            for dedup_key, label in group_due:
+                built = build_digest(db, settings, identity.user_id, label=label)
+                if built is None:
+                    continue
+                title, body = built
+                row = enqueue_group_alert(
+                    db, settings,
+                    dedup_key=dedup_key,
+                    category="briefings",
+                    priority="LOW",
+                    title=title,
+                    body=body,
+                    meta={"briefing": dedup_key},
+                )
+                if row is not None and row.status == "pending":
+                    sent_or_queued += 1
     db.commit()
     return {"queued": sent_or_queued}

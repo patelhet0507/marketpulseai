@@ -139,7 +139,14 @@ async def telegram_dispatch_job(settings: Settings) -> dict:
         def _client_for_user(user_id: str):
             return get_bot_client_for_user(db, settings, user_id)
 
-        return await process_pending(db, settings, _client_for_user, limit=20)
+        result = await process_pending(db, settings, _client_for_user, limit=20)
+        # Centralized group stream via the platform bot (all priorities).
+        if (settings.telegram_group_chat_id or "").strip() and settings.telegram_configured:
+            from app.services.telegram_client import get_telegram_client
+            from app.services.telegram_dispatch import process_group_pending
+
+            result["group"] = await process_group_pending(db, settings, get_telegram_client(settings), limit=20)
+        return result
     except TelegramError as exc:
         logger.warning("Telegram dispatch job failed: %s", sanitize_error(exc))
         db.rollback()

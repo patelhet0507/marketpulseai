@@ -13,6 +13,7 @@ the frontend.
 from __future__ import annotations
 
 import hashlib
+import hmac as hmac_lib
 import html
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -24,7 +25,15 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.security import constant_time_equal, hash_token
 from app.db.base import utcnow
-from app.models.telegram import TelegramBotConfig, TelegramLink, TelegramLinkCode, TelegramPreference
+from app.models.telegram import (
+    TelegramBotConfig,
+    TelegramIdentity,
+    TelegramLink,
+    TelegramLinkCode,
+    TelegramMembership,
+    TelegramPreference,
+    TelegramVerification,
+)
 
 CATEGORIES = ("market", "news", "research", "health", "briefings")
 LINK_CODE_TTL_MINUTES = 10
@@ -207,6 +216,187 @@ def get_bot_client_for_user(db: Session, settings: Settings, user_id: str | None
 
     token = resolve_telegram_token(db, settings, user_id)
     return HttpxTelegramClient(settings, token_override=token)
+
+
+# --------------------------------------------------------------------------- #
+# Centralized group: individual identity verification + membership
+# --------------------------------------------------------------------------- #
+
+VERIFICATION_TTL_MINUTES = 5
+VERIFICATION_RATE_LIMIT_PER_MINUTE = 3
+INVITE_TTL_MINUTES = 15
+
+
+class TelegramVerificationError(TelegramLinkError):
+    """User-facing verification failure (safe to show in Telegram)."""
+
+
+def _verification_digest(code: str, settings: Settings) -> str:
+    key = (settings.telegram_verification_secret or settings.token_hash_pepper or "marketpulse-telegram").encode()
+    return hmac_lib.new(key, code.strip().upper().encode(), hashlib.sha256).hexdigest()
+
+
+def create_verification_code(db: Session, user_id: str, settings: Settings) -> tuple[str, datetime]:
+    """Issue a fresh 5-minute single-use verification code (hash only stored).
+
+    Rate-limited: at most VERIFICATION_RATE_LIMIT_PER_MINUTE codes per
+    minute per account; previous unused codes are invalidated.
+    """
+    now = utcnow()
+    from sqlalchemy import func as _func
+
+    recent_count = db.scalar(
+        select(_func.count()).select_from(TelegramVerification).where(
+            TelegramVerification.user_id == user_id,
+            TelegramVerification.created_at >= now - timedelta(minutes=1),
+        )
+    ) or 0
+    if recent_count >= VERIFICATION_RATE_LIMIT_PER_MINUTE:
+        raise TelegramVerificationError(
+            "Too many verification codes requested. Wait a minute and try again."
+        )
+    outstanding = db.scalars(
+        select(TelegramVerification).where(
+            TelegramVerification.user_id == user_id,
+            TelegramVerification.used_at.is_(None),
+        )
+    ).all()
+    for row in outstanding:
+        row.used_at = now
+    alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+    code = "".join(secrets.choice(alphabet) for _ in range(10))
+    expires_at = now + timedelta(minutes=VERIFICATION_TTL_MINUTES)
+    db.add(
+        TelegramVerification(
+            user_id=user_id,
+            code_hash=_verification_digest(code, settings),
+            expires_at=expires_at,
+        )
+    )
+    db.flush()
+    return code, expires_at
+
+
+def get_identity_for_user(db: Session, user_id: str) -> TelegramIdentity | None:
+    row = db.scalar(select(TelegramIdentity).where(TelegramIdentity.user_id == user_id))
+    if row is not None and row.status == "verified":
+        return row
+    return None
+
+
+def get_identity_for_telegram_user(db: Session, telegram_user_id: str) -> TelegramIdentity | None:
+    row = db.scalar(
+        select(TelegramIdentity).where(
+            TelegramIdentity.telegram_user_id == str(telegram_user_id),
+            TelegramIdentity.status == "verified",
+        )
+    )
+    return row
+
+
+def redeem_verification_code(
+    db: Session,
+    settings: Settings,
+    *,
+    telegram_user_id: str,
+    username: str | None,
+    code: str,
+) -> TelegramIdentity:
+    """Bind a Telegram identity to the account that issued the code.
+
+    Raises TelegramVerificationError with a generic message on any failure
+    (never reveals which account a code belongs to).
+    """
+    generic = (
+        "That verification code is invalid, expired, or already used. "
+        "Generate a new code in MarketPulse Settings -> Telegram and try again."
+    )
+    digest = _verification_digest(code, settings)
+    row = db.scalar(select(TelegramVerification).where(TelegramVerification.code_hash == digest))
+    now = utcnow()
+    if row is None:
+        raise TelegramVerificationError(generic)
+    if row.used_at is not None or _aware(row.expires_at) <= now:
+        row.attempts += 1
+        db.flush()
+        raise TelegramVerificationError(generic)
+    tg_id = str(telegram_user_id)
+    existing_for_telegram = get_identity_for_telegram_user(db, tg_id)
+    if existing_for_telegram is not None and existing_for_telegram.user_id != row.user_id:
+        row.attempts += 1
+        db.flush()
+        raise TelegramVerificationError(
+            "This Telegram identity is already verified for a different MarketPulse account."
+        )
+    existing_for_user = get_identity_for_user(db, row.user_id)
+    if existing_for_user is not None and existing_for_user.telegram_user_id != tg_id:
+        row.attempts += 1
+        db.flush()
+        raise TelegramVerificationError(
+            "This account is already verified with a different Telegram identity. "
+            "Unlink it in MarketPulse Settings -> Telegram first if you want to rebind."
+        )
+    identity = existing_for_user
+    if identity is None:
+        identity = TelegramIdentity(user_id=row.user_id, telegram_user_id=tg_id, status="verified")
+        db.add(identity)
+    identity.telegram_username = username
+    identity.status = "verified"
+    identity.verified_at = now
+    identity.last_seen_at = now
+    row.used_at = now
+    db.flush()
+    return identity
+
+
+def revoke_identity(db: Session, user_id: str) -> bool:
+    """Explicit unlink: revoke this account's identity + membership."""
+    identity = db.scalar(select(TelegramIdentity).where(TelegramIdentity.user_id == user_id))
+    if identity is None or identity.status != "verified":
+        return False
+    identity.status = "revoked"
+    membership = db.scalar(select(TelegramMembership).where(TelegramMembership.user_id == user_id))
+    if membership is not None and membership.status != "revoked":
+        membership.status = "revoked"
+        membership.revoked_at = utcnow()
+    db.flush()
+    return True
+
+
+def get_membership_for_user(db: Session, user_id: str) -> TelegramMembership | None:
+    return db.scalar(select(TelegramMembership).where(TelegramMembership.user_id == user_id))
+
+
+async def create_group_invitation(db: Session, settings: Settings, identity: TelegramIdentity, client=None) -> str | None:
+    """Create a restricted join-request invite for a verified identity.
+
+    Returns the invite link (delivered to the user via DM by the caller).
+    Raises TelegramError if the group/bot cannot create it.
+    """
+    from app.services.telegram_client import HttpxTelegramClient
+
+    group_id = (settings.telegram_group_chat_id or "").strip()
+    if not group_id:
+        return None
+    expires_at = utcnow() + timedelta(minutes=INVITE_TTL_MINUTES)
+    client = client or HttpxTelegramClient(settings)
+    link = await client.create_chat_invite_link(
+        group_id,
+        expire_date=int(expires_at.timestamp()),
+        member_limit=1,
+        creates_join_request=True,
+        name=f"verify-{identity.user_id[:8]}",
+    )
+    membership = get_membership_for_user(db, identity.user_id)
+    if membership is None:
+        membership = TelegramMembership(user_id=identity.user_id, group_chat_id=group_id)
+        db.add(membership)
+    membership.telegram_user_id = identity.telegram_user_id
+    membership.group_chat_id = group_id
+    membership.status = "invited"
+    membership.invite_expires_at = expires_at
+    db.flush()
+    return str(link.get("invite_link") or "") or None
 
 
 # --------------------------------------------------------------------------- #

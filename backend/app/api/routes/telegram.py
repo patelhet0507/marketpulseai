@@ -41,12 +41,18 @@ from app.services.audit import record_audit
 from app.services.credentials import encrypt_credential
 from app.services.telegram import (
     CATEGORIES,
+    TelegramVerificationError,
+    create_group_invitation,
     create_link_code,
+    create_verification_code,
     get_bot_client_for_user,
+    get_identity_for_user,
     get_link_for_user,
+    get_membership_for_user,
     get_preferences,
     get_telegram_bot_config,
     normalize_priority,
+    revoke_identity,
     sha256_hex,
     unlink,
     validate_timezone,
@@ -100,6 +106,8 @@ def telegram_status(db: DbSession, settings: SettingsDep, ctx: AuthContext = Dep
     link = get_link_for_user(db, user_id)
     prefs = get_preferences(db, user_id)
     personal = get_telegram_bot_config(db, user_id)
+    identity = get_identity_for_user(db, user_id)
+    membership = get_membership_for_user(db, user_id) if identity is not None else None
     db.commit()
     personal_configured = personal is not None
     configured = settings.telegram_configured or personal_configured
@@ -118,6 +126,9 @@ def telegram_status(db: DbSession, settings: SettingsDep, ctx: AuthContext = Dep
         bot_username=(personal.bot_username if personal else None) or settings.telegram_bot_username or None,
         personal_bot_configured=personal_configured,
         using_platform_bot=not personal_configured,
+        identity_verified=identity is not None,
+        verified_telegram_id_masked=("••••" + identity.telegram_user_id[-4:]) if identity is not None else None,
+        membership_status=membership.status if membership is not None else None,
         linked=link is not None,
         username=link.telegram_username if link else None,
         linked_at=link.linked_at if link else None,
@@ -196,6 +207,136 @@ def telegram_remove_personal_bot_token(
     _audit(db, request, ctx, "telegram.bot_token.remove", {"was_configured": removed})
     db.commit()
     return {"removed": removed}
+
+
+@management.post("/verification-code")
+def telegram_verification_code(
+    db: DbSession,
+    settings: SettingsDep,
+    request: Request,
+    ctx: AuthContext = Depends(require_api_key),
+):
+    """Issue a 5-minute single-use code binding THIS account to a Telegram identity."""
+    user_id = _owner(ctx)
+    try:
+        code, expires_at = create_verification_code(db, user_id, settings)
+    except TelegramVerificationError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    _audit(db, request, ctx, "telegram.verification.create")
+    db.commit()
+    return {
+        "code": code,
+        "expires_at": expires_at,
+        "bot_username": settings.telegram_bot_username or None,
+        "note": "Send this code personally to the bot (or tap Connect in Telegram) within 5 minutes. Single use.",
+    }
+
+
+@management.get("/identity")
+def telegram_identity_status(db: DbSession, ctx: AuthContext = Depends(require_api_key)):
+    user_id = _owner(ctx)
+    identity = get_identity_for_user(db, user_id)
+    membership = get_membership_for_user(db, user_id) if identity is not None else None
+    return {
+        "verified": identity is not None,
+        "telegram_id_masked": ("••••" + identity.telegram_user_id[-4:]) if identity is not None else None,
+        "username": identity.telegram_username if identity is not None else None,
+        "verified_at": identity.verified_at if identity is not None else None,
+        "membership_status": membership.status if membership is not None else None,
+    }
+
+
+@management.delete("/identity")
+async def telegram_unlink_identity(
+    db: DbSession,
+    settings: SettingsDep,
+    request: Request,
+    ctx: AuthContext = Depends(require_api_key),
+):
+    """Revoke this account's verified identity (explicit rebind path)."""
+    user_id = _owner(ctx)
+    identity = get_identity_for_user(db, user_id)
+    telegram_user_id = identity.telegram_user_id if identity is not None else None
+    removed = revoke_identity(db, user_id)
+    _audit(db, request, ctx, "telegram.identity.revoke", {"was_verified": removed})
+    db.commit()
+    group_id = (settings.telegram_group_chat_id or "").strip()
+    if removed and telegram_user_id and group_id and settings.telegram_configured:
+        try:
+            client = get_telegram_client(settings)
+            await client.ban_chat_member(group_id, telegram_user_id)
+            await client.unban_chat_member(group_id, telegram_user_id)
+        except TelegramError:
+            logger.warning("Group removal failed for revoked identity")
+    return {"revoked": removed}
+
+
+@management.post("/group-invite")
+async def telegram_group_invite(
+    db: DbSession,
+    settings: SettingsDep,
+    request: Request,
+    ctx: AuthContext = Depends(require_api_key),
+):
+    """Create a fresh single-use join-request invite for a VERIFIED user."""
+    user_id = _owner(ctx)
+    identity = get_identity_for_user(db, user_id)
+    if identity is None:
+        raise HTTPException(status_code=403, detail="Verify your Telegram identity first (generate a code and send it to the bot).")
+    if not (settings.telegram_group_chat_id or "").strip():
+        raise HTTPException(status_code=503, detail="Central Telegram group is not configured on the server yet.")
+    try:
+        link = await create_group_invitation(db, settings, identity)
+    except TelegramError as exc:
+        raise HTTPException(status_code=502, detail=f"Telegram API error: {sanitize_log_text(exc)[:300]}") from exc
+    membership = get_membership_for_user(db, user_id)
+    _audit(db, request, ctx, "telegram.group_invite.create")
+    db.commit()
+    return {
+        "invite_link": link,
+        "expires_at": membership.invite_expires_at if membership is not None else None,
+        "note": "Single-use join-request link. Only your verified Telegram identity will be approved.",
+    }
+
+
+@management.get("/admin/overview")
+async def telegram_admin_overview(
+    db: DbSession,
+    settings: SettingsDep,
+    ctx: AuthContext = Depends(require_api_key),
+):
+    """Admin-only central telegram health (no secrets, no chat ids)."""
+    from sqlalchemy import func
+
+    from app.core.rbac import Permission, require_permission
+    from app.models.telegram import TelegramGroupDelivery, TelegramIdentity as _Identity, TelegramMembership as _Membership
+
+    require_permission(ctx, Permission.SETTINGS_MANAGE)
+    bot_reachable = False
+    bot_username = settings.telegram_bot_username or None
+    if settings.telegram_configured:
+        try:
+            me = await get_telegram_client(settings).get_me()
+            bot_reachable = True
+            bot_username = me.get("username") or bot_username
+        except TelegramError:
+            bot_reachable = False
+    last_sent = db.scalar(select(func.max(TelegramGroupDelivery.sent_at)))
+    last_failure = db.scalar(
+        select(func.max(TelegramGroupDelivery.updated_at)).where(TelegramGroupDelivery.status == "failed")
+    )
+    return {
+        "bot_configured": settings.telegram_configured,
+        "bot_reachable": bot_reachable,
+        "bot_username": bot_username,
+        "group_configured": bool((settings.telegram_group_chat_id or "").strip()),
+        "verified_users": db.scalar(select(func.count()).select_from(_Identity).where(_Identity.status == "verified")) or 0,
+        "group_members": db.scalar(select(func.count()).select_from(_Membership).where(_Membership.status == "joined")) or 0,
+        "pending_deliveries": db.scalar(select(func.count()).select_from(TelegramGroupDelivery).where(TelegramGroupDelivery.status == "pending")) or 0,
+        "failed_deliveries": db.scalar(select(func.count()).select_from(TelegramGroupDelivery).where(TelegramGroupDelivery.status == "failed")) or 0,
+        "last_successful_notification_at": last_sent,
+        "last_notification_failure_at": last_failure,
+    }
 
 
 @management.delete("/link")

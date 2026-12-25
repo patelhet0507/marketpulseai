@@ -21,6 +21,22 @@ const ROLES: Role[] = ["SUPERADMIN", "OWNER", "ADMIN", "RESEARCHER", "VIEWER"];
 export default function AdminPage() {
   const { user: currentUser, role } = useAuth();
   const { data: users, loading, error, refetch } = useApi(() => api.get<UserProfile[]>("/auth/users"), []);
+  const { data: telegramOverview } = useApi(
+    () =>
+      api.get<{
+        bot_configured: boolean;
+        bot_reachable: boolean;
+        bot_username?: string | null;
+        group_configured: boolean;
+        verified_users: number;
+        group_members: number;
+        pending_deliveries: number;
+        failed_deliveries: number;
+        last_successful_notification_at?: string | null;
+        last_notification_failure_at?: string | null;
+      }>("/telegram/admin/overview"),
+    [],
+  );
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [oneTimeSecret, setOneTimeSecret] = useState<string | null>(null);
@@ -121,6 +137,32 @@ export default function AdminPage() {
           </CardContent>
         </Card>
       </div>
+
+      <Section title="Central Telegram group" description="One platform bot + one private group for verified users. No secrets are shown here.">
+        {telegramOverview ? (
+          <div className="grid gap-2 px-4 py-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
+            {[
+              ["Bot configured", telegramOverview.bot_configured ? "yes" : "no"],
+              ["Bot reachable", telegramOverview.bot_reachable ? "yes" : "no"],
+              ["Bot username", telegramOverview.bot_username ? `@${telegramOverview.bot_username}` : "not set"],
+              ["Group configured", telegramOverview.group_configured ? "yes" : "no"],
+              ["Verified users", String(telegramOverview.verified_users)],
+              ["Group members", String(telegramOverview.group_members)],
+              ["Pending deliveries", String(telegramOverview.pending_deliveries)],
+              ["Failed deliveries", String(telegramOverview.failed_deliveries)],
+              ["Last successful notification", telegramOverview.last_successful_notification_at ? formatDateTime(telegramOverview.last_successful_notification_at) : "never"],
+              ["Last notification failure", telegramOverview.last_notification_failure_at ? formatDateTime(telegramOverview.last_notification_failure_at) : "never"],
+            ].map(([label, value]) => (
+              <div key={label} className="flex items-center justify-between border-b border-line/40 pb-1.5">
+                <span className="text-muted">{label}</span>
+                <span className="mono">{value}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="px-4 py-3 text-xs text-muted">Telegram overview unavailable (admins only).</p>
+        )}
+      </Section>
 
       <Section title="Add a user" description="Create an account with any role. The user signs in with the temporary password you set — share it out-of-band and ask them to change it.">
         <form className="grid gap-2 px-4 py-3 md:grid-cols-5" onSubmit={createUser}>

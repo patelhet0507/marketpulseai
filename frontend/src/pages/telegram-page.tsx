@@ -59,8 +59,8 @@ export default function TelegramPage() {
   );
 
   const [linkCode, setLinkCode] = useState<TelegramLinkCode | null>(null);
-  const [personalBotToken, setPersonalBotToken] = useState("");
-  const [personalWebhookSecret, setPersonalWebhookSecret] = useState<string | null>(null);
+  const [verification, setVerification] = useState<{ code: string; expires_at: string; bot_username?: string | null } | null>(null);
+  const [inviteLink, setInviteLink] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -110,6 +110,33 @@ export default function TelegramPage() {
     wrap(async () => {
       const created = await api.post<TelegramLinkCode>("/telegram/link-code", {});
       setLinkCode(created);
+    });
+
+  const generateVerification = () =>
+    wrap(async () => {
+      const created = await api.post<{ code: string; expires_at: string; bot_username?: string | null }>("/telegram/verification-code", {});
+      setVerification(created);
+      setInviteLink(null);
+    });
+
+  const joinGroup = () =>
+    wrap(async () => {
+      const res = await api.post<{ invite_link?: string | null }>("/telegram/group-invite", {});
+      if (res.invite_link) {
+        setInviteLink(res.invite_link);
+        window.open(res.invite_link, "_blank", "noreferrer");
+      }
+      refetch();
+    });
+
+  const unlinkIdentity = () =>
+    wrap(async () => {
+      await api.delete("/telegram/identity");
+      setConfirmUnlink(false);
+      setVerification(null);
+      setInviteLink(null);
+      setMessage("Telegram identity unlinked and group access revoked.");
+      refetch();
     });
 
   const doUnlink = () =>
@@ -280,66 +307,79 @@ export default function TelegramPage() {
         </div>
       </Section>
 
-      <Section title="Your own Telegram bot (optional)" description="Use your OWN bot instead of the platform bot. The token is encrypted on the server for your account only — other accounts are never affected.">
+      <Section title="Telegram verification & group access" description="Verify your own Telegram identity, then join the one private MarketPulseAI group. Notifications are community-wide; your account data stays private.">
         <div className="space-y-3 px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={status.personal_bot_configured ? "bull" : "outline"}>
-              {status.personal_bot_configured ? `your bot · @${status.bot_username ?? "configured"}` : status.configured ? "using platform bot" : "no bot configured"}
+            <Badge variant={status.identity_verified ? "bull" : "outline"}>
+              {status.identity_verified ? `verified · ${status.verified_telegram_id_masked ?? "telegram connected"}` : "not connected"}
             </Badge>
+            {status.identity_verified ? (
+              <Badge variant={status.membership_status === "joined" ? "live" : "outline"}>
+                group: {status.membership_status ?? "not invited"}
+              </Badge>
+            ) : null}
           </div>
-          <p className="text-xs leading-5 text-muted">
-            Create a bot with @BotFather, paste its token here, then set its webhook to your backend
-            <span className="mono text-ink"> /api/telegram/webhook</span> with the secret shown once below.
-            Then generate a linking code above and connect your chat to YOUR bot.
-          </p>
-          {personalWebhookSecret ? (
-            <div className="rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-xs">
-              <p className="font-medium text-ink">Your bot webhook secret — copy it now; it will not be shown again</p>
-              <code className="mono mt-1 block break-all text-ink">{personalWebhookSecret}</code>
-              <Button size="sm" variant="ghost" className="mt-1" onClick={() => setPersonalWebhookSecret(null)}>Dismiss</Button>
+
+          {!status.identity_verified ? (
+            <>
+              <ol className="list-decimal space-y-1 pl-5 text-xs leading-5 text-muted">
+                <li>Generate your one-time verification code below (valid 5 minutes).</li>
+                <li>Open the official MarketPulseAI bot{status.bot_username ? <> (<span className="mono text-ink">@{status.bot_username}</span>)</> : null} and press Start.</li>
+                <li>Send the code PERSONALLY to the bot{verification ? <> — or tap Connect below</> : null}. The bot binds your Telegram ID to this account.</li>
+              </ol>
+              {verification ? (
+                <div className="rounded-lg border border-accent/30 bg-accent/5 px-3.5 py-3">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-muted">Your verification code</p>
+                  <p className="mono mt-1 text-xl font-semibold tracking-widest text-ink">{verification.code}</p>
+                  <p className="mt-1 text-[11px] text-muted">Expires {formatDateTime(verification.expires_at)} · single use · send it only to the bot</p>
+                  {verification.bot_username ? (
+                    <a
+                      href={`https://t.me/${verification.bot_username}?start=${verification.code}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={buttonVariants({ size: "sm" }) + " mt-2.5"}
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" /> Open bot & verify (one tap)
+                    </a>
+                  ) : null}
+                </div>
+              ) : null}
+              <Button size="sm" disabled={busy || !status.configured} onClick={generateVerification}>
+                <Link2 className="h-3.5 w-3.5" /> {verification ? "Generate a new code" : "Connect Telegram"}
+              </Button>
+            </>
+          ) : (
+            <div className="space-y-2">
+              <p className="text-xs leading-5 text-muted">
+                Your Telegram identity is verified for this account. Membership is separate: join the private
+                group only with your personal single-use invitation — only your verified Telegram ID is approved.
+              </p>
+              {status.membership_status === "joined" ? (
+                <Badge variant="live">Group member — you receive the common notification stream</Badge>
+              ) : (
+                <Button size="sm" disabled={busy || !status.configured} onClick={joinGroup}>
+                  <ExternalLink className="h-3.5 w-3.5" /> Join private group
+                </Button>
+              )}
+              {inviteLink ? (
+                <p className="text-xs text-bull">
+                  Invitation created — complete the join request in Telegram now:{" "}
+                  <a href={inviteLink} target="_blank" rel="noreferrer" className="underline">open group invitation</a>
+                </p>
+              ) : null}
+              <div>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmUnlink(true)}>
+                  Unlink my Telegram identity
+                </Button>
+                {confirmUnlink ? (
+                  <span className="ml-2 inline-flex gap-1.5">
+                    <Button size="sm" variant="danger" disabled={busy} onClick={unlinkIdentity}>Confirm unlink</Button>
+                    <Button size="sm" variant="secondary" disabled={busy} onClick={() => setConfirmUnlink(false)}>Keep linked</Button>
+                  </span>
+                ) : null}
+              </div>
             </div>
-          ) : null}
-          <form
-            className="flex max-w-xl gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void wrap(async () => {
-                const res = await api.post<{ webhook_secret?: string | null }>("/telegram/bot-token", { token: personalBotToken.trim() });
-                setPersonalBotToken("");
-                setPersonalWebhookSecret(res.webhook_secret ?? null);
-                setMessage("Your own Telegram bot connected for this account.");
-                refetch();
-              });
-            }}
-          >
-            <Input
-              type="password"
-              autoComplete="off"
-              aria-label="Your Telegram bot token"
-              placeholder="123456789:AA…bot token from BotFather"
-              value={personalBotToken}
-              onChange={(event) => setPersonalBotToken(event.target.value)}
-            />
-            <Button type="submit" size="sm" disabled={busy || personalBotToken.trim().length < 10}>
-              <Link2 className="h-3.5 w-3.5" /> Save my bot
-            </Button>
-          </form>
-          {status.personal_bot_configured ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={busy}
-              onClick={() =>
-                void wrap(async () => {
-                  await api.delete("/telegram/bot-token");
-                  setMessage("Your personal bot was removed; this account falls back to the platform bot (if configured).");
-                  refetch();
-                })
-              }
-            >
-              <Unlink className="h-3.5 w-3.5" /> Remove my bot token
-            </Button>
-          ) : null}
+          )}
         </div>
       </Section>
 

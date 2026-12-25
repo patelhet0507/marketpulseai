@@ -546,6 +546,9 @@ export interface TelegramStatus {
   bot_username?: string | null;
   personal_bot_configured?: boolean;
   using_platform_bot?: boolean;
+  identity_verified?: boolean;
+  verified_telegram_id_masked?: string | null;
+  membership_status?: string | null;
   linked: boolean;
   username?: string | null;
   linked_at?: string | null;

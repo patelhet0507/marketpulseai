@@ -126,6 +126,41 @@ class HttpxTelegramClient:
         result = await self._call("getMe", {})
         return result if isinstance(result, dict) else {}
 
+    async def create_chat_invite_link(
+        self,
+        chat_id: str,
+        *,
+        expire_date: int | None = None,
+        member_limit: int | None = None,
+        creates_join_request: bool = False,
+        name: str | None = None,
+    ) -> dict:
+        payload: dict[str, Any] = {"chat_id": chat_id, "creates_join_request": creates_join_request}
+        if expire_date is not None:
+            payload["expire_date"] = expire_date
+        if member_limit is not None:
+            payload["member_limit"] = member_limit
+        if name:
+            payload["name"] = name
+        result = await self._call("createChatInviteLink", payload)
+        return result if isinstance(result, dict) else {}
+
+    async def approve_chat_join_request(self, chat_id: str, user_id: str | int) -> bool:
+        await self._call("approveChatJoinRequest", {"chat_id": chat_id, "user_id": user_id})
+        return True
+
+    async def decline_chat_join_request(self, chat_id: str, user_id: str | int) -> bool:
+        await self._call("declineChatJoinRequest", {"chat_id": chat_id, "user_id": user_id})
+        return True
+
+    async def ban_chat_member(self, chat_id: str, user_id: str | int) -> bool:
+        await self._call("banChatMember", {"chat_id": chat_id, "user_id": user_id})
+        return True
+
+    async def unban_chat_member(self, chat_id: str, user_id: str | int) -> bool:
+        await self._call("unbanChatMember", {"chat_id": chat_id, "user_id": user_id, "only_if_banned": True})
+        return True
+
 
 def get_telegram_client(settings: Settings) -> HttpxTelegramClient:
     return HttpxTelegramClient(settings)

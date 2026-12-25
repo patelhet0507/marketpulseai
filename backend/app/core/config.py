@@ -140,6 +140,11 @@ class Settings(BaseSettings):
     telegram_bot_username: str = ""
     telegram_webhook_secret: str = ""
     telegram_mode: str = "webhook"  # webhook (production) | polling (local dev)
+    # Centralized notification group (private supergroup chat id, e.g. -1001234567890).
+    # Empty = group delivery disabled; per-user DMs via linked chats remain.
+    telegram_group_chat_id: str = ""
+    # Secret pepper for Telegram verification codes (HMAC). Backend-only.
+    telegram_verification_secret: str = ""
     telegram_poll_interval_seconds: int = 30
     telegram_market_scan_interval_minutes: int = 15
     telegram_dispatch_interval_seconds: int = 30

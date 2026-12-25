@@ -52,7 +52,9 @@ changing any of them** — settings are read once at startup.
 
 | Variable | Purpose | Mandatory? | Example placeholder | Restart? |
 |---|---|---|---|---|
-| `TELEGRAM_BOT_TOKEN` | BotFather token for the single common bot shared by all accounts; enables the whole feature | Yes, to enable bot | *(from BotFather)* | Yes |
+| `TELEGRAM_BOT_TOKEN` | BotFather token for the single central bot; enables the whole feature | Yes, to enable bot | *(from BotFather)* | Yes |
+| `TELEGRAM_GROUP_CHAT_ID` | Central private notification group id (e.g. `-1001234567890`); empty disables group delivery | No | `-100…` | Yes |
+| `TELEGRAM_VERIFICATION_SECRET` | Backend-only HMAC pepper for verification codes | Recommended | *(generate)* | Yes |
 | `TELEGRAM_BOT_USERNAME` | Common bot username without `@`, for one-tap `t.me` deep-link connecting | No | `MarketPulseAI_Bot` | Yes |
 | `TELEGRAM_WEBHOOK_SECRET` | Shared secret Telegram must echo (`X-Telegram-Bot-Api-Secret-Token`) | Yes in webhook mode | *(generate: `python -c "import secrets; print(secrets.token_urlsafe(32))"`)* | Yes |
 | `TELEGRAM_MODE` | `webhook` (production) or `polling` (local dev only) | No (default `webhook`) | `webhook` | Yes |
@@ -213,13 +215,15 @@ polling mode the bot appears completely dead.
 1. Start the bot chat (Section A, step 6).
 2. Log into MarketPulse AI in your browser.
 3. Open the **Telegram** page (left sidebar, System group).
-4. Click **Generate linking code**. A 10-character one-time code appears
-   (valid 10 minutes). It is shown once; only its hash is stored.
-5. Connect to the common bot: either tap **Connect in Telegram (one tap)**
-   on the page (opens `t.me/<TELEGRAM_BOT_USERNAME>?start=YOURCODE`, which
-   links automatically), or in Telegram send `/link YOURCODE` to the bot.
-   Expect a "Linked." reply. (No code? `/link` alone prints these
-   instructions.)
+4. Click **Connect Telegram**. A 10-character one-time verification code
+   appears (valid 5 minutes, rate-limited). Only its HMAC hash is stored.
+5. Verify your identity with the central bot: tap **Open bot & verify**
+   (opens `t.me/<TELEGRAM_BOT_USERNAME>?start=YOURCODE`), or personally
+   send the code to the bot. The bot binds your numeric Telegram ID to
+   this account — usernames are never trusted for identity. Then use
+   **Join private group**: the bot sends a single-use join-request
+   invite; only requests from your verified Telegram ID are approved.
+   (Legacy `/link CODE` chat linking still works for direct messages.)
 6. Verify: the Telegram page now shows **linked · @yourusername**, and
    click **Send test message** — the test must arrive in Telegram and
    appear in the delivery history on the same page.

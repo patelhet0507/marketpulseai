@@ -139,6 +139,8 @@ Telegram bot (see `TELEGRAM_BOT_SETUP.md`; feature disabled until a token is set
 | `TELEGRAM_NORMAL_BATCH_DELAY_MINUTES` | `15` | No | — | Delay before NORMAL priority alerts are sent (batching) |
 | `TELEGRAM_MAX_SEND_ATTEMPTS` | `3` | No | — | Max send attempts per delivery before it is marked failed |
 | `TELEGRAM_DIGEST_TIME` | `08:00` | No | — | Local time (per-user timezone) for daily/weekly digests |
+| `TELEGRAM_GROUP_CHAT_ID` | empty | No | — | Central private notification group chat id (e.g. `-1001234567890`); empty disables group delivery |
+| `TELEGRAM_VERIFICATION_SECRET` | empty | No | **Yes** | Backend-only HMAC pepper for Telegram verification codes |
 
 Price-data honesty notes: there is **no** environment variable that enables
 real-time data or official NSE/BSE prices. `ENABLE_YAHOO_PRICES=true` only opts

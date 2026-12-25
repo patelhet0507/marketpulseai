@@ -640,7 +640,7 @@ def test_webhook_secret_replay_and_stale_guards(seeded_db, tg_client, monkeypatc
     headers = {"X-Telegram-Bot-Api-Secret-Token": settings.telegram_webhook_secret}
     ok = client.post("/api/telegram/webhook", json=update, headers=headers)
     assert ok.status_code == 200, ok.text
-    assert fake.sent and "link" in fake.sent[-1][1].lower()
+    assert fake.sent and "verification code" in fake.sent[-1][1].lower()
 
     sends_before = len(fake.sent)
     replay = client.post("/api/telegram/webhook", json=update, headers=headers)

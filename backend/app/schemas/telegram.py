@@ -47,6 +47,9 @@ class TelegramStatusOut(BaseModel):
     bot_username: str | None = None
     personal_bot_configured: bool = False
     using_platform_bot: bool = True
+    identity_verified: bool = False
+    verified_telegram_id_masked: str | None = None
+    membership_status: str | None = None
     linked: bool
     username: str | None = None
     linked_at: datetime | None = None

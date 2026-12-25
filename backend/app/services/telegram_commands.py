@@ -30,13 +30,19 @@ from app.models.user import Watchlist, WatchlistItem
 from app.services.telegram import (
     CATEGORIES,
     TelegramLinkError,
+    TelegramVerificationError,
+    _aware,
+    create_group_invitation,
     esc,
     format_message,
     format_timestamp,
+    get_identity_for_telegram_user,
     get_link_for_chat,
     get_links_for_chat,
+    get_membership_for_user,
     get_preferences,
     redeem_link_code,
+    redeem_verification_code,
     split_message,
     touch_link,
     unlink_chat,
@@ -118,7 +124,64 @@ def _latest_bars(db: Session, instrument_id: str, limit: int = 25) -> list[Price
     return list(reversed(rows))
 
 
+async def _handle_join_request(db: Session, settings: Settings, client, update: dict) -> int:
+    """Approve only verified, eligible identities; decline everyone else."""
+    request = update.get("chat_join_request") or {}
+    chat = request.get("chat") or {}
+    sender = request.get("from") or {}
+    chat_id = str(chat.get("id") or "")
+    telegram_user_id = str(sender.get("id") or "")
+    group_id = (settings.telegram_group_chat_id or "").strip()
+    if not chat_id or not telegram_user_id or (group_id and chat_id != group_id):
+        return 0
+    identity = get_identity_for_telegram_user(db, telegram_user_id)
+    membership = None
+    approved = False
+    if identity is not None and group_id:
+        from app.models.user import User
+
+        account = db.get(User, identity.user_id)
+        membership = get_membership_for_user(db, identity.user_id)
+        invite_valid = membership is not None and membership.status in ("invited", "join_requested") and (
+            membership.invite_expires_at is None or _aware(membership.invite_expires_at) > utcnow()
+        )
+        if account is not None and account.is_active and invite_valid:
+            await client.approve_chat_join_request(chat_id, telegram_user_id)
+            membership.status = "joined"
+            membership.joined_at = utcnow()
+            approved = True
+    if not approved:
+        await client.decline_chat_join_request(chat_id, telegram_user_id)
+        if membership is not None and membership.status == "invited":
+            membership.status = "declined"
+    db.flush()
+    return 1
+
+
+async def _verify_and_invite(db: Session, settings: Settings, client, chat_id: str, sender: dict, code: str) -> str:
+    """Redeem a verification code and reply with verified status (+ invite)."""
+    identity = redeem_verification_code(
+        db, settings,
+        telegram_user_id=str(sender.get("id") or ""),
+        username=(str(sender.get("username")) if sender.get("username") else None),
+        code=code,
+    )
+    db.flush()
+    lines = ["Verified. Your Telegram identity is now linked to your MarketPulseAI account."]
+    try:
+        invite = await create_group_invitation(db, settings, identity, client=client)
+    except TelegramError:
+        invite = None
+    if invite:
+        lines.append(f"Join the private MarketPulseAI group (single-use, expires soon): {invite}")
+    elif (settings.telegram_group_chat_id or "").strip():
+        lines.append("Group invitation could not be created right now — use 'Join Group' in MarketPulse Settings -> Telegram.")
+    return "\n".join(lines)
+
+
 async def handle_update(db: Session, settings: Settings, client, update: dict, *, bot_user_id: str | None = None) -> int:
+    if update.get("chat_join_request"):
+        return await _handle_join_request(db, settings, client, update)
     message = update.get("message") or {}
     chat = message.get("chat") or {}
     chat_id = str(chat.get("id") or "")
@@ -141,12 +204,27 @@ async def handle_update(db: Session, settings: Settings, client, update: dict, *
         db.flush()
 
     try:
+        # Plain single-token message = verification code sent personally.
+        if not text.startswith("/") and len(parts) == 1 and 6 <= len(parts[0]) <= 64:
+            try:
+                body = await _verify_and_invite(db, settings, client, chat_id, sender, parts[0])
+            except TelegramVerificationError as exc:
+                return await _reply(client, chat_id, format_message("Verification failed", [(None, esc(str(exc)))], footer=FOOTER))
+            return await _reply(client, chat_id, format_message("MarketPulse AI", [(None, esc(body))], footer=FOOTER))
         if command == "/start":
             # Deep-link entry (t.me/<bot>?start=CODE from the web UI): the
             # payload is a linking code, redeem it immediately so connecting
             # to the common bot is a single tap. One chat may link to many
             # accounts on the shared bot.
             if args:
+                # Verification codes (central group flow) take precedence;
+                # legacy chat-link codes still work as fallback.
+                try:
+                    body = await _verify_and_invite(db, settings, client, chat_id, sender, args[0])
+                    return await _reply(client, chat_id, format_message("MarketPulse AI", [(None, esc(body))], footer=FOOTER))
+                except TelegramVerificationError as exc:
+                    if "different" in str(exc):
+                        return await _reply(client, chat_id, format_message("Verification failed", [(None, esc(str(exc)))], footer=FOOTER))
                 try:
                     linked = redeem_link_code(
                         db, settings,
@@ -171,8 +249,8 @@ async def handle_update(db: Session, settings: Settings, client, update: dict, *
             else:
                 body = (
                     "Welcome. This is the common MarketPulse bot for all accounts. "
-                    "Open MarketPulse AI -> Settings -> Telegram and tap Connect, or generate a linking code "
-                    "and send /link CODE here within 10 minutes. Codes are single-use; never share yours."
+                    "Open MarketPulse AI -> Settings -> Telegram, generate your verification code, "
+                    "then send it here personally (or tap Connect in Telegram). Codes expire in 5 minutes and are single-use; never share yours."
                 )
             return await _reply(client, chat_id, format_message("MarketPulse AI", [(None, esc(body))], footer=FOOTER))
         if command == "/help":
