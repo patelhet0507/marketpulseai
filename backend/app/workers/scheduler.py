@@ -335,10 +335,19 @@ JOB_INTERVALS: dict[str, tuple[str, int]] = {
 
 
 def acquire_or_renew_lease(db: Any, settings: Settings) -> bool:
-    """Return True if this host owns (or acquired) the singleton scheduler lease."""
+    """Return True if this host owns (or acquired) the singleton scheduler lease.
+
+    Returns False (never raises) if the lease row cannot be read, so callers
+    can skip the job instead of crashing.
+    """
     now = utcnow()
     expires = now + timedelta(seconds=settings.scheduler_lease_seconds)
-    row = db.get(SchedulerLease, "singleton")
+    try:
+        row = db.get(SchedulerLease, "singleton")
+    except Exception:
+        log_event(logger, 30, "Scheduler lease read failed", component="scheduler",
+                  status="error", host_id=_host_id)
+        return False
     if row is None:
         db.add(SchedulerLease(
             id="singleton", owner_host=_host_id,
@@ -403,7 +412,14 @@ def _wrapped(job_name: str):
             # Revalidate ownership before every task, not only at startup. If
             # the heartbeat missed its renewal window, fail closed and let the
             # current lease owner continue without duplicate scheduled work.
-            if not acquire_or_renew_lease(db, settings):
+            try:
+                lease_ok = acquire_or_renew_lease(db, settings)
+            except Exception as exc:
+                log_event(logger, 30, "Scheduler lease acquisition failed, skipping job",
+                          component="scheduler", job_name=job_name, status="skipped",
+                          error=sanitize_error(exc))
+                return None
+            if not lease_ok:
                 log_event(logger, 30, "Scheduled task skipped without scheduler lease",
                           component="scheduler", job_name=job_name, status="skipped")
                 return None
@@ -472,6 +488,10 @@ def start_scheduler(settings: Settings):
     scheduler.add_listener(_on_event, EVENT_JOB_MISSED | EVENT_JOB_ERROR)
 
     for name, (unit, interval) in JOB_INTERVALS.items():
+        # telegram_poll only runs in polling mode; in webhook mode it would
+        # waste resources and unnecessarily hit the DB for lease acquisition.
+        if name == "telegram_poll" and settings.telegram_mode != "polling":
+            continue
         if name == "collect_news":
             interval = settings.ingestion_interval_minutes
         elif name == "evaluate_outcomes":
