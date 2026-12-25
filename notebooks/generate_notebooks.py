@@ -78,9 +78,26 @@ pd.set_option("display.max_columns", 50)
 pd.set_option("display.width", 160)
 RANDOM_STATE = 42
 
-API_URL = os.environ.get("MARKETPULSE_API_URL", "http://localhost:8000/api").rstrip("/")
-API_KEY = os.environ.get("MARKETPULSE_API_KEY", "")         # app key: read endpoints
-EXPERIMENT_TOKEN = os.environ.get("MARKETPULSE_TOKEN", "")  # worker token: /ml endpoints
+def _colab_secret(name):
+    # Colab Secrets first (userdata), then env var - secrets do NOT auto-populate os.environ,
+    # and a stale env value must never shadow the current secret.
+    try:
+        from google.colab import userdata
+        value = (userdata.get(name) or "").strip()
+        if value:
+            return value
+    except Exception:
+        pass
+    return os.environ.get(name, "").strip()
+
+API_URL = (_colab_secret("MARKETPULSE_API_URL") or "http://localhost:8000/api").rstrip("/")
+API_KEY = _colab_secret("MARKETPULSE_API_KEY")              # app key: read endpoints
+EXPERIMENT_TOKEN = _colab_secret("MARKETPULSE_TOKEN")       # worker token: /ml endpoints
+os.environ["MARKETPULSE_API_URL"] = API_URL
+if API_KEY:
+    os.environ["MARKETPULSE_API_KEY"] = API_KEY
+if EXPERIMENT_TOKEN:
+    os.environ["MARKETPULSE_TOKEN"] = EXPERIMENT_TOKEN
 
 SAMPLE_DIR = Path("sample_data")
 OUTPUT_DIR = Path(os.environ.get("MARKETPULSE_OUTPUT", "outputs"))
@@ -98,7 +115,10 @@ if in_colab():
         from google.colab import drive
         drive.mount("/content/drive", force_remount=False)
         base = Path("/content/drive/MyDrive/MarketPulseAI")
-        SAMPLE_DIR = base / "sample_data"
+        if (base / "sample_data").exists():
+            SAMPLE_DIR = base / "sample_data"
+        else:
+            print("Drive sample_data not found; sample fallback will use local files or download from GitHub.")
         OUTPUT_DIR = base / "outputs"
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     except Exception as exc:
@@ -123,6 +143,33 @@ def api_post(path, body=None, auth="app"):
     r.raise_for_status()
     return r.json()
 
+def _sample_file(name):
+    """Locate a bundled sample CSV: Drive -> local sample_data -> GitHub download (cached in outputs)."""
+    candidates = [SAMPLE_DIR / name, Path("sample_data") / name, Path("/content/sample_data") / name]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    base_url = os.environ.get(
+        "MARKETPULSE_SAMPLE_BASE_URL",
+        "https://raw.githubusercontent.com/patelhet0507/marketpulseai/main/notebooks/sample_data",
+    ).rstrip("/")
+    cache_dir = OUTPUT_DIR / "sample_data"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    target = cache_dir / name
+    try:
+        resp = requests.get(f"{base_url}/{name}", timeout=30)
+        resp.raise_for_status()
+        target.write_bytes(resp.content)
+        print(f"Downloaded sample {name} from GitHub -> {target}")
+        return target
+    except Exception as exc:
+        raise FileNotFoundError(
+            f"Sample file {name} not found in {[str(c) for c in candidates]} and download from "
+            f"{base_url} failed ({exc}). Upload notebooks/sample_data to Google Drive at "
+            "MyDrive/MarketPulseAI/sample_data, or get real bars first (ENABLE_YAHOO_PRICES=true "
+            "on the backend, then Fetch from Yahoo on a stock page, or CSV-import OHLCV)."
+        ) from exc
+
 def load_events(limit=500, include_synthetic=False):
     try:
         page = api_get("/events", {"limit": limit, "synthetic": include_synthetic})
@@ -133,7 +180,7 @@ def load_events(limit=500, include_synthetic=False):
         print("API returned no events; falling back to sample data.")
     except Exception as exc:
         print("Live events unavailable:", exc)
-    df = pd.read_csv(SAMPLE_DIR / "sample_events.csv")
+    df = pd.read_csv(_sample_file("sample_events.csv"))
     print("*** SYNTHETIC SAMPLE EVENTS in use - NOT real market data ***")
     return df
 
@@ -157,7 +204,8 @@ def load_prices(tickers=None):
         print("API returned no price bars; falling back to sample data.")
     except Exception as exc:
         print("Live prices unavailable:", exc)
-    df = pd.read_csv(SAMPLE_DIR / "sample_prices.csv")
+    df = pd.read_csv(_sample_file("sample_prices.csv"))
+    df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
     print("*** SYNTHETIC SAMPLE PRICES in use - NOT real market data ***")
     return df
 
@@ -174,9 +222,9 @@ def _forward_return(prices, ticker, when, horizon):
     base = series.loc[ref, "close"]
     return series.loc[ref + horizon, "close"] / base - 1 if base else np.nan
 
-def build_dataset(horizon=3, limit=500):
-    events = load_events(limit=limit)
-    prices = load_prices()
+def _label_events(events, prices, horizon):
+    events = events.copy()
+    prices = prices.copy()
     events["published_at"] = pd.to_datetime(events["published_at"], utc=True)
     prices["timestamp"] = pd.to_datetime(prices["timestamp"], utc=True)
     events = events.drop_duplicates(subset=["headline"]).copy()
@@ -207,7 +255,24 @@ def build_dataset(horizon=3, limit=500):
     dataset = events.dropna(subset=[f"label_{horizon}d"]).reset_index(drop=True)
     summary = dataset["summary"].fillna("") if "summary" in dataset.columns else ""
     dataset["text"] = (dataset["headline"].fillna("") + ". " + summary).str.slice(0, 2000)
-    return dataset, prices
+    return dataset
+
+def build_dataset(horizon=3, limit=500):
+    events = load_events(limit=limit)
+    prices = load_prices()
+    dataset = _label_events(events, prices, horizon)
+    if len(dataset) >= 30:
+        return dataset, prices
+    # Fresh databases legitimately have too few labeled rows (today's events
+    # have no +horizon future bars yet). Fall back loudly to the synthetic
+    # sample so the pipeline can be validated; never silently.
+    print(f"*** LIVE LABELED ROWS TOO FEW ({len(dataset)} < 30) - falling back to SYNTHETIC sample dataset for pipeline validation ***")
+    sample_events = pd.read_csv(_sample_file("sample_events.csv"))
+    sample_prices = pd.read_csv(_sample_file("sample_prices.csv"))
+    sample_prices["timestamp"] = pd.to_datetime(sample_prices["timestamp"], utc=True)
+    sample_dataset = _label_events(sample_events, sample_prices, horizon)
+    print(f"sample dataset rows: {len(sample_dataset)} (SYNTHETIC - not real market data)")
+    return sample_dataset, sample_prices
 
 def market_features_at(prices, ticker, when, window=20):
     series = prices[prices["ticker"] == ticker].sort_values("timestamp")
@@ -262,6 +327,224 @@ def classification_metrics(y_true, y_pred, y_proba=None, classes=None):
         out["brier_multiclass"] = brier_multiclass(y_true, y_proba, list(classes))
     return out
 
+def expected_calibration_error(y_true, proba, classes, n_bins=10):
+    """Multiclass ECE: confidence-binned |accuracy - confidence|, weighted by bin mass."""
+    proba = np.asarray(proba, dtype=float)
+    if proba.size == 0 or len(y_true) == 0:
+        return float("nan")
+    classes = list(classes)
+    row_sums = proba.sum(axis=1, keepdims=True)
+    row_sums[row_sums == 0] = 1.0
+    proba = proba / row_sums
+    conf = proba.max(axis=1)
+    pred = [classes[i] for i in proba.argmax(axis=1)]
+    correct = np.array([p == t for p, t in zip(pred, y_true)], dtype=float)
+    ece = 0.0
+    for b in range(n_bins):
+        lo, hi = b / n_bins, (b + 1) / n_bins
+        mask = (conf >= lo) & (conf < hi) if b < n_bins - 1 else (conf >= lo) & (conf <= hi)
+        if mask.sum():
+            ece += float(mask.mean()) * abs(float(correct[mask].mean()) - float(conf[mask].mean()))
+    return float(ece)
+
+def bootstrap_accuracy_ci(y_true, y_pred, n_resamples=100, seed=42):
+    """Percentile bootstrap 95% CI for accuracy (resamples test rows with replacement)."""
+    y_true = np.asarray(list(y_true))
+    y_pred = np.asarray(list(y_pred))
+    if len(y_true) == 0:
+        return [float("nan"), float("nan")]
+    correct = (y_true == y_pred).astype(float)
+    rng = np.random.default_rng(seed)
+    accs = []
+    for _ in range(int(n_resamples)):
+        idx = rng.integers(0, len(correct), len(correct))
+        accs.append(float(correct[idx].mean()))
+    return [float(np.percentile(accs, 2.5)), float(np.percentile(accs, 97.5))]
+
+# Dataset-facing technical features. On the prices frame the trailing returns
+# are named ret_1d/ret_5d/ret_10d; attach_technical_features renames them to
+# past_ret_* because the event dataset's ret_*d columns are FORWARD returns
+# (the labels) and must never be overwritten or used as features.
+TECHNICAL_FEATURES = [
+    "RSI_14", "MACD", "MACD_signal", "MACD_histogram",
+    "BB_upper", "BB_middle", "BB_lower", "BB_width",
+    "SMA_5", "SMA_20", "EMA_12", "EMA_26",
+    "past_ret_1d", "past_ret_5d", "past_ret_10d",
+    "vol_5d", "vol_20d", "volume_ratio",
+]
+
+def add_technical_indicators(prices):
+    """Trailing (no-lookahead) indicators per ticker. Timestamps parsed first."""
+    df = prices.copy()
+    df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
+    df = df.sort_values(["ticker", "timestamp"]).reset_index(drop=True)
+    for col in ["open", "high", "low", "close", "volume"]:
+        if col not in df.columns:
+            df[col] = np.nan
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    def _compute(g):
+        g = g.sort_values("timestamp").copy()
+        close = g["close"]
+        delta = close.diff()
+        gain = delta.clip(lower=0)
+        loss = (-delta).clip(lower=0)
+        rs = gain.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean() / loss.ewm(
+            alpha=1 / 14, adjust=False, min_periods=14
+        ).mean().replace(0, np.nan)
+        g["RSI_14"] = 100 - (100 / (1 + rs))
+        ema12 = close.ewm(span=12, adjust=False).mean()
+        ema26 = close.ewm(span=26, adjust=False).mean()
+        g["EMA_12"] = ema12
+        g["EMA_26"] = ema26
+        macd = ema12 - ema26
+        g["MACD"] = macd
+        g["MACD_signal"] = macd.ewm(span=9, adjust=False).mean()
+        g["MACD_histogram"] = g["MACD"] - g["MACD_signal"]
+        sma20 = close.rolling(20).mean()
+        std20 = close.rolling(20).std()
+        g["SMA_5"] = close.rolling(5).mean()
+        g["SMA_20"] = sma20
+        g["BB_middle"] = sma20
+        g["BB_upper"] = sma20 + 2 * std20
+        g["BB_lower"] = sma20 - 2 * std20
+        g["BB_width"] = (g["BB_upper"] - g["BB_lower"]) / sma20.replace(0, np.nan)
+        ret = close.pct_change()
+        g["ret_1d"] = ret
+        g["ret_5d"] = close.pct_change(5)
+        g["ret_10d"] = close.pct_change(10)
+        g["vol_5d"] = ret.rolling(5).std() * np.sqrt(252)
+        g["vol_20d"] = ret.rolling(20).std() * np.sqrt(252)
+        g["volume_ratio"] = g["volume"] / g["volume"].rolling(20).mean().replace(0, np.nan)
+        return g
+
+    parts = [_compute(g) for _, g in df.groupby("ticker", sort=False)]
+    out = pd.concat(parts, ignore_index=True) if parts else df
+    return out.sort_values(["ticker", "timestamp"]).reset_index(drop=True)
+
+def attach_technical_features(dataset, prices):
+    """As-of merge (last bar at/before each event) of trailing indicators."""
+    ds = dataset.copy()
+    ds["_orig_order"] = range(len(ds))
+    ds["published_at"] = pd.to_datetime(ds["published_at"], utc=True)
+    ind = add_technical_indicators(prices)
+    ind = ind.rename(columns={"ret_1d": "past_ret_1d", "ret_5d": "past_ret_5d", "ret_10d": "past_ret_10d"})
+    keep = ["ticker", "timestamp"] + [c for c in TECHNICAL_FEATURES if c in ind.columns]
+    frames = []
+    for ticker, g in ds.groupby("ticker", sort=False):
+        bars = ind[ind["ticker"] == ticker][keep].sort_values("timestamp")
+        if bars.empty:
+            gg = g.copy()
+            for c in keep[2:]:
+                gg[c] = np.nan
+            frames.append(gg)
+            continue
+        frames.append(
+            pd.merge_asof(
+                g.sort_values("published_at"), bars,
+                left_on="published_at", right_on="timestamp",
+                direction="backward", allow_exact_matches=True,
+            )
+        )
+    out = pd.concat(frames, ignore_index=True) if frames else ds
+    return out.sort_values("_orig_order").drop(columns=["_orig_order"]).reset_index(drop=True)
+
+def add_text_features(dataset, text_col="text", vectorizer=None, max_features=100):
+    """TF-IDF features. Fit on the passed frame (train split) or transform with a fitted vectorizer."""
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    if text_col in dataset.columns:
+        texts = dataset[text_col].fillna("").astype(str)
+    else:
+        texts = pd.Series([""] * len(dataset), index=dataset.index)
+    if vectorizer is None:
+        vectorizer = TfidfVectorizer(
+            max_features=max_features, stop_words="english",
+            ngram_range=(1, 2), sublinear_tf=True,
+        )
+        matrix = vectorizer.fit_transform(texts)
+    else:
+        matrix = vectorizer.transform(texts)
+    names = [f"tfidf_{i:03d}" for i in range(matrix.shape[1])]
+    return pd.DataFrame(matrix.toarray(), columns=names, index=dataset.index), vectorizer
+
+POSITIVE_WORDS = {"beat", "beats", "surge", "jump", "record", "growth", "profit", "upgrade", "approval", "wins", "strong", "buyback", "dividend", "gain", "higher", "launch"}
+NEGATIVE_WORDS = {"miss", "fall", "drop", "slump", "warning", "downgrade", "investigation", "lawsuit", "fraud", "default", "bankruptcy", "loss", "weak", "resign", "recall", "breach", "cut", "penalty", "ban"}
+
+def lexicon_sentiment_score(text):
+    """Numeric lexicon sentiment in [-1, 1] (0 when no matched words)."""
+    words = re.findall(r"[a-z]+", str(text).lower())
+    pos = sum(w in POSITIVE_WORDS for w in words)
+    neg = sum(w in NEGATIVE_WORDS for w in words)
+    return float((pos - neg) / max(1, pos + neg))
+
+SENTIMENT_FEATURES = ["finbert_sentiment", "qwen_sentiment"]
+
+def _load_sentiment_map(filename):
+    path = OUTPUT_DIR / filename
+    if not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text())
+    except Exception:
+        return {}
+    records = []
+    if isinstance(payload, list):
+        records = payload
+    elif isinstance(payload, dict):
+        for key in ("scores", "records", "results"):
+            if isinstance(payload.get(key), list):
+                records = payload[key]
+                break
+    out = {}
+    for rec in records:
+        if not isinstance(rec, dict) or rec.get("headline") is None:
+            continue
+        val = rec.get("finbert_sentiment", rec.get("qwen_sentiment", rec.get("sentiment_score", rec.get("score"))))
+        if val is None:
+            continue
+        try:
+            out[str(rec["headline"])] = float(val)
+        except Exception:
+            pass
+    return out
+
+def attach_sentiment_scores(dataset):
+    """Attach finbert_sentiment/qwen_sentiment by headline (0.0 when unavailable); returns (df, coverage)."""
+    ds = dataset.copy()
+    fin = _load_sentiment_map("04_sentiment_scores.json")
+    qwen = _load_sentiment_map("05_sentiment_scores.json")
+    if "headline" in ds.columns:
+        ds["finbert_sentiment"] = ds["headline"].astype(str).map(fin).fillna(0.0)
+        ds["qwen_sentiment"] = ds["headline"].astype(str).map(qwen).fillna(0.0)
+    else:
+        ds["finbert_sentiment"] = 0.0
+        ds["qwen_sentiment"] = 0.0
+    coverage = {
+        "finbert_nonzero": int((ds["finbert_sentiment"] != 0).sum()),
+        "qwen_nonzero": int((ds["qwen_sentiment"] != 0).sum()),
+        "rows": int(len(ds)),
+    }
+    return ds, coverage
+
+def load_enhanced_dataset(prices=None):
+    """Notebook 02 enhanced CSV if present, else rebuild technical+sentiment features in memory."""
+    built_dataset, built_prices = build_dataset(horizon=3)
+    prices = prices if prices is not None else built_prices
+    enhanced_path = OUTPUT_DIR / "prepared_dataset_enhanced.csv"
+    if enhanced_path.exists():
+        try:
+            enh = pd.read_csv(enhanced_path)
+            enh["published_at"] = pd.to_datetime(enh["published_at"], utc=True)
+            if len(enh) >= 30 and {"headline", "text", "label_3d"}.issubset(enh.columns):
+                print("loaded enhanced dataset from notebook 02:", enhanced_path, len(enh), "rows")
+                enh, _coverage = attach_sentiment_scores(enh)
+                return enh, prices
+        except Exception as exc:
+            print("enhanced dataset load failed, rebuilding features:", exc)
+    ds = attach_technical_features(built_dataset, prices)
+    ds, _coverage = attach_sentiment_scores(ds)
+    return ds, prices
+
 def save_result(name, payload):
     path = OUTPUT_DIR / f"{name}.json"
     path.write_text(json.dumps(payload, indent=2, default=str))
@@ -315,14 +598,29 @@ from datetime import datetime, timezone
 import requests
 
 print("python:", sys.version.split()[0], "| platform:", platform.platform())
-API_URL = os.environ.get("MARKETPULSE_API_URL", "http://localhost:8000/api").rstrip("/")
-TOKEN = os.environ.get("MARKETPULSE_TOKEN", "")
-if not TOKEN:
+
+def _colab_secret(name, prompt=None):
+    # Colab Secrets first (userdata), then env var - secrets do NOT auto-populate os.environ,
+    # and a stale env value must never shadow the current secret.
     try:
         from google.colab import userdata
-        TOKEN = userdata.get("MARKETPULSE_TOKEN")
+        value = (userdata.get(name) or "").strip()
+        if value:
+            return value
     except Exception:
-        TOKEN = getpass.getpass("Experiment token (hidden input): ")
+        pass
+    value = os.environ.get(name, "").strip()
+    if value:
+        return value
+    return getpass.getpass(prompt).strip() if prompt else ""
+
+API_URL = (_colab_secret("MARKETPULSE_API_URL") or "http://localhost:8000/api").rstrip("/")
+TOKEN = _colab_secret("MARKETPULSE_TOKEN", "Experiment token (hidden input): ")
+os.environ["MARKETPULSE_API_URL"] = API_URL
+os.environ["MARKETPULSE_TOKEN"] = TOKEN
+if "localhost" in API_URL or "127.0.0.1" in API_URL:
+    print("WARNING: API_URL is still localhost — set the MARKETPULSE_API_URL Colab secret "
+          "(with Notebook access ON) to your deployed backend, e.g. https://<host>/api")
 WORKER_ID = f"colab-{uuid.uuid4().hex[:8]}"
 print("API:", API_URL, "| worker:", WORKER_ID, "| token set:", bool(TOKEN))
 """),
@@ -501,7 +799,10 @@ def nb_02() -> list[dict]:
         md("""
 # 02 - Dataset preparation
 Clean events, remove duplicates, map tickers, compute forward price reactions, create
-labels and split chronologically with an embargo.
+labels and split chronologically with an embargo. Then build the enhanced feature set:
+trailing technical indicators as-of merged onto each event (before splitting) and
+TF-IDF text features fitted on the train split only. The enhanced dataset and feature
+names are saved to `outputs/` for notebooks 06-08.
 
 If the API is unavailable, the synthetic sample dataset is used with a loud warning.
 """),
@@ -533,6 +834,20 @@ print("events with ticker but no price history (kept, labels may be missing):", 
 print("tickers:", sorted(dataset["ticker"].unique()))
 """),
         code("""
+# Technical indicators: trailing-only features from prices, as-of merged onto each
+# event (last bar at/before published_at) BEFORE splitting. Trailing indicators use
+# no future bars, so merging before the split cannot leak the future.
+# Note the rename in attach_technical_features: past_ret_* are trailing returns,
+# while this dataset's ret_*d columns are FORWARD returns (the labels) - never features.
+dataset["published_at"] = pd.to_datetime(dataset["published_at"], utc=True)
+prices["timestamp"] = pd.to_datetime(prices["timestamp"], utc=True)
+dataset = attach_technical_features(dataset, prices)
+present_tech = [c for c in TECHNICAL_FEATURES if c in dataset.columns]
+print("technical features merged:", present_tech)
+print("non-null rate per technical feature:")
+print(dataset[present_tech].notna().mean().round(2).to_dict())
+"""),
+        code("""
 # Chronological split with embargo. All records of one event stay together by construction
 # (one row per event after deduplication).
 train, val, test = chronological_split(dataset, train=0.70, val=0.15, embargo_days=5)
@@ -545,21 +860,66 @@ assert not set(train["headline"]) & set(test["headline"]), "duplicate headline a
 print("leakage checks passed: chronological order, no shared headlines, embargo respected")
 """),
         code("""
-# Save a portable prepared dataset (no nested JSON columns) and split metadata.
-prepared_cols = [c for c in ["published_at", "headline", "summary", "ticker", "event_category", "sentiment", "text", "ret_1d", "ret_3d", "ret_5d", "label_3d", "data_mode"] if c in dataset.columns]
-prepared = dataset[prepared_cols].copy()
-prepared_path = OUTPUT_DIR / "prepared_dataset.csv"
-prepared.to_csv(prepared_path, index=False)
+# TF-IDF text features: fit on TRAIN only (no vocabulary/IDF leakage from val/test),
+# then transform val/test. Saved with feature names for notebooks 06-08.
+tfidf_train, vectorizer = add_text_features(train, text_col="text", max_features=100)
+tfidf_val, _ = add_text_features(val, text_col="text", vectorizer=vectorizer)
+tfidf_test, _ = add_text_features(test, text_col="text", vectorizer=vectorizer)
+
+def _with_tfidf(frame, feats):
+    out = frame.copy().drop(columns=[c for c in feats.columns if c in frame.columns])
+    return pd.concat([out.reset_index(drop=True), feats.reset_index(drop=True)], axis=1)
+
+enhanced = pd.concat([_with_tfidf(train, tfidf_train), _with_tfidf(val, tfidf_val), _with_tfidf(test, tfidf_test)])
+enhanced = enhanced.sort_values("published_at").reset_index(drop=True)
+tfidf_cols = list(tfidf_train.columns)
+tech_cols = [c for c in TECHNICAL_FEATURES if c in enhanced.columns]
+model_feature_names = tech_cols + tfidf_cols
+print(f"enhanced dataset: {len(enhanced)} rows, {len(model_feature_names)} model features "
+      f"({len(tech_cols)} technical + {len(tfidf_cols)} tfidf)")
+
+# Save a portable enhanced dataset (no nested JSON columns) and split/feature metadata.
+base_cols = [c for c in ["published_at", "headline", "summary", "ticker", "event_category", "sentiment", "text", "ret_1d", "ret_3d", "ret_5d", "label_3d", "data_mode"] if c in enhanced.columns]
+prepared_cols = list(dict.fromkeys(base_cols + tech_cols + tfidf_cols))
+prepared = enhanced[prepared_cols].copy()
+for fname in ("prepared_dataset_enhanced.csv", "prepared_dataset.csv"):
+    p = OUTPUT_DIR / fname
+    prepared.to_csv(p, index=False)
+    print("saved", p)
+try:
+    term_names = vectorizer.get_feature_names_out().tolist()
+    idf_values = [float(x) for x in vectorizer.idf_]
+except Exception:
+    term_names, idf_values = [], []
+save_result("02_tfidf_vectorizer", {
+    "tfidf_columns": tfidf_cols,
+    "terms": term_names,
+    "idf": idf_values,
+    "max_features": 100,
+    "ngram_range": [1, 2],
+    "stop_words": "english",
+    "fitted_on": "train split only",
+})
 split_meta = {
     "train": len(train), "validation": len(val), "test": len(test),
     "train_end": str(pd.to_datetime(train["published_at"]).max()),
     "validation_end": str(pd.to_datetime(val["published_at"]).max()),
     "embargo_days": 5,
     "data_mode": sorted(set(dataset["data_mode"])) if "data_mode" in dataset else ["unknown"],
-    "warning": "Chronological split only; never use random splits for time-series events.",
+    "technical_features": tech_cols,
+    "tfidf_columns": tfidf_cols,
+    "n_model_features": len(model_feature_names),
+    "warning": "Chronological split only; never use random splits for time-series events. Technical indicators are trailing/as-of; TF-IDF was fitted on train only. Forward ret_*d columns are labels, not features.",
 }
-print("saved", prepared_path)
+print("saved", OUTPUT_DIR / "prepared_dataset_enhanced.csv")
 save_result("02_split_metadata", split_meta)
+save_result("02_feature_names", {
+    "feature_names": model_feature_names,
+    "technical_features": tech_cols,
+    "tfidf_columns": tfidf_cols,
+    "n_features": len(model_feature_names),
+    "note": "Sentiment features (finbert_sentiment, qwen_sentiment) are attached in notebooks 06-08 from 04/05 outputs.",
+})
 """),
         md("""
 Prepared data saved. Next: `03_baseline_models.ipynb`.
@@ -667,11 +1027,14 @@ direction.
         code("!pip -q install transformers datasets torch pandas scikit-learn requests"),
         code(COMMON),
         code("""
-import torch, transformers
-print("torch", torch.__version__, "| transformers", transformers.__version__)
-print("cuda available:", torch.cuda.is_available())
-if torch.cuda.is_available():
-    print(torch.cuda.get_device_name(0))
+try:
+    import torch, transformers
+    print("torch", torch.__version__, "| transformers", transformers.__version__)
+    print("cuda available:", torch.cuda.is_available())
+    if torch.cuda.is_available():
+        print(torch.cuda.get_device_name(0))
+except Exception as exc:
+    print("torch/transformers unavailable:", exc)
 
 dataset, prices = build_dataset(horizon=3)
 train, val, test = chronological_split(dataset)
@@ -709,6 +1072,61 @@ except Exception as exc:
     results["finbert"] = {"error": str(exc)}
 """),
         code("""
+def get_finbert_sentiment_score(text):
+    \"\"\"Numeric FinBERT sentiment in [-1, +1]: P(positive) - P(negative). 0.0 if unavailable.\"\"\"
+    try:
+        if globals().get("finbert") is None:
+            return 0.0
+        out = finbert([str(text or "")], truncation=True, max_length=512)
+        scores = out[0] if isinstance(out, list) and out and isinstance(out[0], list) else out
+        by_label = {s["label"].lower(): float(s["score"]) for s in scores}
+        return float(max(-1.0, min(1.0, by_label.get("positive", 0.0) - by_label.get("negative", 0.0))))
+    except Exception:
+        return 0.0
+
+# Apply FinBERT to the FULL dataset (batched) and save numeric scores for notebook 06.
+finbert_scores, finbert_labels = [], []
+try:
+    if globals().get("finbert") is None:
+        raise RuntimeError("FinBERT pipeline unavailable")
+    texts = dataset["text"].fillna("").astype(str).tolist()
+    for start in range(0, len(texts), 32):
+        batch = texts[start:start + 32]
+        raw = finbert(batch, truncation=True, max_length=512)
+        if batch and not (isinstance(raw, list) and raw and isinstance(raw[0], list)):
+            raw = [raw]
+        for scores in raw:
+            by_label = {s["label"].lower(): float(s["score"]) for s in scores}
+            finbert_scores.append(float(max(-1.0, min(1.0, by_label.get("positive", 0.0) - by_label.get("negative", 0.0)))))
+            finbert_labels.append(max(scores, key=lambda s: s["score"])["label"])
+        print(f"finbert scored {min(start + 32, len(texts))}/{len(texts)}")
+except Exception as exc:
+    print("FinBERT full-dataset scoring unavailable; saving 0.0 scores:", exc)
+    finbert_scores = [0.0] * len(dataset)
+    finbert_labels = ["unavailable"] * len(dataset)
+
+dataset["finbert_sentiment"] = finbert_scores
+sentiment_records = [
+    {
+        "headline": str(h),
+        "ticker": str(t) if "ticker" in dataset.columns else "",
+        "published_at": str(p),
+        "finbert_sentiment": float(s),
+        "finbert_label": str(lab),
+    }
+    for h, t, p, s, lab in zip(dataset["headline"], dataset.get("ticker", [""] * len(dataset)), dataset["published_at"], finbert_scores, finbert_labels)
+]
+save_result("04_sentiment_scores", sentiment_records)
+results["finbert_sentiment_scores"] = {
+    "n": int(len(sentiment_records)),
+    "coverage_nonzero": int((dataset["finbert_sentiment"] != 0).sum()),
+    "mean": float(dataset["finbert_sentiment"].mean()) if len(dataset) else 0.0,
+    "file": "04_sentiment_scores.json",
+    "score_definition": "P(positive) - P(negative) in [-1, 1]; sentiment is not a calibrated return probability",
+}
+print("saved FinBERT sentiment scores for notebook 06:", results["finbert_sentiment_scores"])
+"""),
+        code("""
 # DeBERTa fine-tuning (guarded). Requires a GPU and enough labelled rows.
 results["deberta"] = {"status": "skipped"}
 try:
@@ -744,7 +1162,7 @@ try:
             learning_rate=2e-5,
             report_to=[],
         )
-        trainer = Trainer(model=model, args=args, train_dataset=hf_train, tokenizer=tokenizer)
+        trainer = Trainer(model=model, args=args, train_dataset=hf_train, processing_class=tokenizer)
         trainer.train()
         if hf_test is not None:
             predictions = trainer.predict(hf_test)
@@ -789,18 +1207,28 @@ A 1.5B model is small: expect extraction errors. We report them rather than hidi
         code("!pip -q install transformers torch pandas requests accelerate"),
         code(COMMON),
         code("""
-import torch, transformers
-from transformers import AutoModelForCausalLM, AutoTokenizer
+try:
+    import torch, transformers
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+except Exception as exc:
+    print("torch/transformers unavailable:", exc)
+    torch = None
+    AutoModelForCausalLM = None
+    AutoTokenizer = None
 
 MODEL_ID = "Qwen/Qwen2.5-1.5B-Instruct"
-print("cuda:", torch.cuda.is_available())
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
-model = AutoModelForCausalLM.from_pretrained(
-    MODEL_ID,
-    torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
-    device_map="auto",
-)
-print("loaded", MODEL_ID)
+print("cuda:", torch is not None and torch.cuda.is_available())
+tokenizer, model = None, None
+try:
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    model = AutoModelForCausalLM.from_pretrained(
+        MODEL_ID,
+        torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
+        device_map="auto",
+    )
+    print("loaded", MODEL_ID)
+except Exception as exc:
+    print("Qwen unavailable (continuing with 0.0 sentiment scores):", exc)
 """),
         code("""
 REQUIRED_FIELDS = ["event_category", "tickers_mentioned", "primary_ticker", "sentiment", "direction", "impact_category", "horizon_days", "explanation", "risk_factors", "missing_information", "confidence"]
@@ -834,17 +1262,41 @@ def run_qwen(row, max_new_tokens=320):
     except json.JSONDecodeError:
         return None, text
 
+def qwen_score_from_parsed(parsed):
+    # Numeric Qwen sentiment in [-1, +1]: direction sign x confidence (sentiment fallback).
+    if not parsed:
+        return 0.0
+    try:
+        conf = float(parsed.get("confidence", 0.5))
+    except Exception:
+        conf = 0.5
+    conf = max(0.0, min(1.0, conf))
+    direction = str(parsed.get("direction") or "").lower()
+    sign = {"bullish": 1.0, "bearish": -1.0}.get(direction, 0.0)
+    if sign == 0.0:
+        sentiment = str(parsed.get("sentiment") or "").lower()
+        sign = {"positive": 1.0, "negative": -1.0}.get(sentiment, 0.0)
+    return float(max(-1.0, min(1.0, sign * conf)))
+
 dataset, prices = build_dataset(horizon=3)
-sample = dataset.head(8)
+sample = dataset.head(20)
 records = []
 for _, row in sample.iterrows():
-    parsed, raw_text = run_qwen(row)
+    if model is None or tokenizer is None:
+        parsed, raw_text = None, "Qwen model unavailable"
+    else:
+        try:
+            parsed, raw_text = run_qwen(row)
+        except Exception as exc:
+            parsed, raw_text = None, f"Qwen generation failed: {exc}"
     records.append({
         "event_headline": row["headline"],
         "stored_category": row.get("event_category"),
         "price_label": row.get("label_3d"),
         "parsed": parsed,
         "parse_error": None if parsed else raw_text[:300],
+        "qwen_sentiment": qwen_score_from_parsed(parsed),
+        "qwen_direction": (parsed or {}).get("direction"),
     })
     print("done:", row["headline"][:80])
 
@@ -884,6 +1336,34 @@ summary = {
 print(json.dumps(summary, indent=2))
 save_result("05_qwen_results", summary)
 """),
+        code("""
+# Numeric Qwen sentiment as a downstream feature: attach to dataset, save for notebook 06.
+_score_by_headline = {r["event_headline"]: float(r.get("qwen_sentiment", 0.0)) for r in records}
+_dir_by_headline = {r["event_headline"]: r.get("qwen_direction") for r in records}
+if "headline" in dataset.columns:
+    dataset["qwen_sentiment"] = dataset["headline"].astype(str).map(_score_by_headline).fillna(0.0)
+else:
+    dataset["qwen_sentiment"] = 0.0
+qwen_records = [
+    {
+        "headline": str(h),
+        "ticker": str(t) if "ticker" in dataset.columns else "",
+        "published_at": str(p),
+        "qwen_sentiment": float(s),
+        "qwen_direction": _dir_by_headline.get(str(h)),
+    }
+    for h, t, p, s in zip(dataset["headline"], dataset.get("ticker", [""] * len(dataset)), dataset["published_at"], dataset["qwen_sentiment"])
+    if str(h) in _score_by_headline
+]
+save_result("05_sentiment_scores", qwen_records)
+print("saved Qwen sentiment scores for notebook 06:", {
+    "n_scored": len(qwen_records),
+    "coverage_nonzero": int((dataset["qwen_sentiment"] != 0).sum()),
+    "file": "05_sentiment_scores.json",
+    "note": "Only the first 20 events are generated-scored (CPU cost); unscored rows are 0.0, not neutral evidence.",
+})
+summary["qwen_sentiment_coverage"] = {"n_scored": len(qwen_records), "file": "05_sentiment_scores.json"}
+"""),
         md("""
 Next: `06_xgboost_market_prediction.ipynb`.
 
@@ -896,10 +1376,12 @@ silently "fix" malformed model JSON in production.
 def nb_06() -> list[dict]:
     return [
         md("""
-# 06 - XGBoost market prediction
-Combine TF-IDF text features (fitted on train only) with market-derived features
-(5-day momentum, 20-day volatility as of the event) and train gradient-boosted
-classifiers for 1/3/5-day direction plus a return regressor.
+# 06 - XGBoost market prediction (enhanced features)
+Use ALL enhanced features together: technical indicators + TF-IDF from notebook 02,
+FinBERT sentiment from notebook 04, Qwen sentiment from notebook 05, plus a numeric
+lexicon score. Train gradient-boosted classifiers for 1/3/5-day direction plus a
+return regressor, with balanced class weights, ECE + bootstrap CIs, and named
+top-20 feature importances. Results saved to `06_xgboost_enhanced_results.json`.
 """),
         code("!pip -q install xgboost scikit-learn pandas requests"),
         code(COMMON),
@@ -910,20 +1392,19 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics import mean_absolute_error
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 
-dataset, prices = build_dataset(horizon=3)
-
-# Attach market features BEFORE splitting so indexes stay aligned.
-feature_rows = [
-    market_features_at(prices, row["ticker"], row["published_at"])
-    for _, row in dataset.iterrows()
-]
-market = pd.DataFrame(feature_rows).fillna(0.0).add_prefix("mkt_")
-market.index = dataset.index
-dataset = pd.concat([dataset, market], axis=1)
+dataset, prices = load_enhanced_dataset()
+dataset["published_at"] = pd.to_datetime(dataset["published_at"], utc=True)
+dataset["lexicon_sentiment_score"] = dataset["text"].fillna("").astype(str).apply(lexicon_sentiment_score)
 
 train, val, test = chronological_split(dataset)
 print("train/val/test:", len(train), len(val), len(test))
-print(dataset[["mkt_mom_5d", "mkt_vol_20d"]].describe().loc[["mean", "std"]])
+for col in ["finbert_sentiment", "qwen_sentiment", "lexicon_sentiment_score"]:
+    if col in dataset.columns:
+        print(col, "nonzero:", int((dataset[col] != 0).sum()), "/", len(dataset))
+tech_present = [c for c in TECHNICAL_FEATURES if c in dataset.columns]
+print("technical features present:", tech_present)
+if tech_present:
+    print(dataset[tech_present].describe().loc[["mean", "std"]].T)
 """),
         code(WARN_SAMPLE),
         code("""
@@ -943,35 +1424,54 @@ for horizon in (1, 3, 5):
         results["horizons"][str(horizon)] = {"error": "single class in training data"}
         continue
 
-    vectorizer = TfidfVectorizer(max_features=1200, ngram_range=(1, 2), min_df=1, sublinear_tf=True)
-    X_tr_text = vectorizer.fit_transform(tr["text"])
-    X_va_text = vectorizer.transform(va["text"])
-    X_te_text = vectorizer.transform(te["text"])
+    tfidf_cols = [c for c in subset.columns if c.startswith("tfidf_")]
+    if tfidf_cols:
+        X_tr_text = sp.csr_matrix(tr[tfidf_cols].fillna(0.0).to_numpy(dtype=float))
+        X_va_text = sp.csr_matrix(va[tfidf_cols].fillna(0.0).to_numpy(dtype=float))
+        X_te_text = sp.csr_matrix(te[tfidf_cols].fillna(0.0).to_numpy(dtype=float))
+        text_names = list(tfidf_cols)
+        tfidf_source = "notebook02_enhanced_csv (TF-IDF fitted on train split in notebook 02)"
+    else:
+        vectorizer = TfidfVectorizer(max_features=100, stop_words="english", ngram_range=(1, 2), sublinear_tf=True)
+        X_tr_text = vectorizer.fit_transform(tr["text"].fillna("").astype(str))
+        X_va_text = vectorizer.transform(va["text"].fillna("").astype(str))
+        X_te_text = vectorizer.transform(te["text"].fillna("").astype(str))
+        text_names = vectorizer.get_feature_names_out().tolist()
+        tfidf_source = "fitted_on_train_in_notebook06 (notebook 02 enhanced CSV not found)"
 
-    numeric_cols = ["mkt_mom_5d", "mkt_vol_20d"]
-    scaler = StandardScaler().fit(tr[numeric_cols])
-    X_tr = sp.hstack([X_tr_text, sp.csr_matrix(scaler.transform(tr[numeric_cols]))]).tocsr()
-    X_va = sp.hstack([X_va_text, sp.csr_matrix(scaler.transform(va[numeric_cols]))]).tocsr()
-    X_te = sp.hstack([X_te_text, sp.csr_matrix(scaler.transform(te[numeric_cols]))]).tocsr()
+    numeric_cols = [c for c in TECHNICAL_FEATURES + SENTIMENT_FEATURES + ["lexicon_sentiment_score"] if c in subset.columns]
+    scaler = StandardScaler().fit(tr[numeric_cols].fillna(0.0))
+    X_tr = sp.hstack([X_tr_text, sp.csr_matrix(scaler.transform(tr[numeric_cols].fillna(0.0)))]).tocsr()
+    X_va = sp.hstack([X_va_text, sp.csr_matrix(scaler.transform(va[numeric_cols].fillna(0.0)))]).tocsr()
+    X_te = sp.hstack([X_te_text, sp.csr_matrix(scaler.transform(te[numeric_cols].fillna(0.0)))]).tocsr()
+    feature_names = list(text_names) + list(numeric_cols)
 
     y_tr, y_va, y_te = encoder.transform(tr[target]), encoder.transform(va[target]), encoder.transform(te[target])
+    class_counts = np.bincount(y_tr, minlength=len(encoder.classes_)).astype(float)
+    class_counts[class_counts == 0] = 1.0
+    sample_weight_tr = len(y_tr) / (len(encoder.classes_) * class_counts[y_tr])
+    scale_pos_weight = float(class_counts.max() / class_counts.min())
     classifier = xgb.XGBClassifier(
         objective="multi:softprob",
-        n_estimators=250,
-        max_depth=4,
-        learning_rate=0.08,
-        subsample=0.9,
+        n_estimators=200,
+        max_depth=6,
+        learning_rate=0.05,
+        subsample=0.8,
         colsample_bytree=0.8,
+        tree_method="hist",
+        scale_pos_weight=scale_pos_weight,
         random_state=RANDOM_STATE,
         eval_metric="mlogloss",
         num_class=len(encoder.classes_),
     )
-    classifier.fit(X_tr, y_tr, eval_set=[(X_va, y_va)], verbose=False)
+    classifier.fit(X_tr, y_tr, sample_weight=sample_weight_tr, eval_set=[(X_va, y_va)], verbose=False)
     proba = classifier.predict_proba(X_te)
     predicted = encoder.inverse_transform(proba.argmax(axis=1))
     metrics = classification_metrics(te[target], predicted, proba, list(encoder.classes_))
+    metrics["ece"] = expected_calibration_error(te[target], proba, list(encoder.classes_))
+    metrics["accuracy_ci_bootstrap_95"] = bootstrap_accuracy_ci(te[target], predicted, n_resamples=100)
 
-    regressor = xgb.XGBRegressor(n_estimators=250, max_depth=3, learning_rate=0.08, random_state=RANDOM_STATE)
+    regressor = xgb.XGBRegressor(n_estimators=200, max_depth=3, learning_rate=0.05, tree_method="hist", random_state=RANDOM_STATE)
     reg_mask_tr = tr[f"ret_{horizon}d"].notna()
     reg_mask_te = te[f"ret_{horizon}d"].notna()
     mae = None
@@ -980,17 +1480,33 @@ for horizon in (1, 3, 5):
         reg_pred = regressor.predict(X_te[reg_mask_te.values])
         mae = float(mean_absolute_error(te.loc[reg_mask_te, f"ret_{horizon}d"], reg_pred))
 
+    importance = pd.Series(classifier.feature_importances_, index=feature_names).sort_values(ascending=False)
+    top20 = {str(k): float(v) for k, v in importance.head(20).items()}
     results["horizons"][str(horizon)] = {
         "metrics": metrics,
+        "top_feature_importances": top20,
+        "feature_names": feature_names,
+        "n_features": len(feature_names),
+        "tfidf_source": tfidf_source,
+        "scale_pos_weight": scale_pos_weight,
+        "class_counts_train": {str(c): int(n) for c, n in zip(encoder.classes_, np.bincount(y_tr, minlength=len(encoder.classes_)))},
         "mae_return_regressor": mae,
         "train_rows": len(tr), "test_rows": len(te),
     }
-    print(f"horizon {horizon}d: acc={metrics['accuracy']:.3f} bal_acc={metrics['balanced_accuracy']:.3f} brier={metrics.get('brier_multiclass')}")
+    print(f"horizon {horizon}d: acc={metrics['accuracy']:.3f} bal_acc={metrics['balanced_accuracy']:.3f} "
+          f"f1={metrics['f1_macro']:.3f} brier={metrics.get('brier_multiclass')} ece={metrics.get('ece')} "
+          f"acc_ci95={metrics.get('accuracy_ci_bootstrap_95')}")
+    print("top features:", list(top20.items())[:5])
+    display(importance.head(20).rename("importance").to_frame())
 
-# Feature importance for the last trained classifier.
-importance = pd.Series(classifier.feature_importances_)
-print("top numeric/text feature indices:", importance.sort_values(ascending=False).head(10).index.tolist())
-save_result("06_xgboost_results", results)
+results["feature_names"] = globals().get("feature_names", [])
+results["sentiment_coverage"] = {
+    c: int((dataset[c] != 0).sum()) if c in dataset.columns else 0
+    for c in SENTIMENT_FEATURES + ["lexicon_sentiment_score"]
+}
+print("features used:", len(results["feature_names"]))
+save_result("06_xgboost_enhanced_results", results)
+save_result("06_xgboost_results", results)  # backward-compatible alias
 """),
         md("""
 Next: `07_ensemble_comparison.ipynb`.
@@ -1085,6 +1601,205 @@ save_result("07_ensemble_results", {
     "data_mode": sorted(set(dataset["data_mode"])) if "data_mode" in dataset else ["unknown"],
     "warning": "Model selection by test Brier is optimistic; use validation for selection in real research.",
 })
+"""),
+        code("""
+# Enhanced stacking ensemble: base probas from LR + RF (above) + XGBoost (notebook 06 recipe)
+# + FinBERT/Qwen sentiment-score pseudo-probabilities, meta-learned by LogisticRegression.
+# The meta-learner is fitted on the FIRST chronological half of validation; strategy
+# selection and isotonic calibration use the SECOND half; test is evaluated once.
+enhanced07 = {"notebook": "07_ensemble_comparison.ipynb", "status": "skipped"}
+try:
+    import scipy.sparse as sp
+    import xgboost as xgb
+    from sklearn.metrics import balanced_accuracy_score
+    from sklearn.preprocessing import LabelEncoder, StandardScaler
+
+    eds, _prices7 = load_enhanced_dataset()
+    eds["lexicon_sentiment_score"] = eds["text"].fillna("").astype(str).apply(lexicon_sentiment_score)
+    tr7, va7, te7 = chronological_split(eds)
+
+    tfidf_cols7 = [c for c in eds.columns if c.startswith("tfidf_")]
+    vectorizer7 = None
+    if not tfidf_cols7:
+        vectorizer7 = TfidfVectorizer(max_features=100, stop_words="english", ngram_range=(1, 2), sublinear_tf=True)
+        vectorizer7.fit(tr7["text"].fillna("").astype(str))
+        tfidf_cols7 = vectorizer7.get_feature_names_out().tolist()
+    numeric7 = [c for c in TECHNICAL_FEATURES + SENTIMENT_FEATURES + ["lexicon_sentiment_score"] if c in eds.columns]
+    scaler7 = StandardScaler().fit(tr7[numeric7].fillna(0.0)) if numeric7 else None
+
+    def _xgb_matrix(frame):
+        if vectorizer7 is not None:
+            text_m = vectorizer7.transform(frame["text"].fillna("").astype(str))
+        else:
+            text_m = sp.csr_matrix(frame[tfidf_cols7].fillna(0.0).to_numpy(dtype=float))
+        if scaler7 is None:
+            return text_m.tocsr()
+        return sp.hstack([text_m, sp.csr_matrix(scaler7.transform(frame[numeric7].fillna(0.0)))]).tocsr()
+
+    _enc7 = LabelEncoder().fit(tr7["label_3d"])
+    _counts7 = np.maximum(np.bincount(_enc7.transform(tr7["label_3d"]), minlength=len(_enc7.classes_)).astype(float), 1.0)
+    _ytr7 = _enc7.transform(tr7["label_3d"])
+    _w7 = len(_ytr7) / (len(_enc7.classes_) * _counts7[_ytr7])
+    xgb7 = xgb.XGBClassifier(
+        objective="multi:softprob", n_estimators=200, max_depth=6, learning_rate=0.05,
+        subsample=0.8, colsample_bytree=0.8, tree_method="hist",
+        scale_pos_weight=float(_counts7.max() / _counts7.min()),
+        random_state=RANDOM_STATE, eval_metric="mlogloss", num_class=len(_enc7.classes_),
+    ).fit(_xgb_matrix(tr7), _ytr7, sample_weight=_w7)
+
+    def _score_proba(scores):
+        s = np.clip(np.asarray(scores, dtype=float), -1.0, 1.0)
+        mat = np.column_stack([np.maximum(-s, 0.0), 1.0 - np.abs(s), np.maximum(s, 0.0)])
+        return mat / np.maximum(mat.sum(axis=1, keepdims=True), 1e-12)
+
+    def _all_base_probs(frame, xgb_frame):
+        return {
+            "logistic_regression": align(lr.predict_proba(frame["text"]), list(lr.classes_), classes),
+            "random_forest": align(rf.predict_proba(frame["text"]), list(rf.classes_), classes),
+            "xgboost": align(xgb7.predict_proba(_xgb_matrix(xgb_frame)), list(_enc7.classes_), classes),
+            "finbert": _score_proba(frame["finbert_sentiment"].fillna(0.0).to_numpy()),
+            "qwen": _score_proba(frame["qwen_sentiment"].fillna(0.0).to_numpy()),
+        }
+
+    base_val = _all_base_probs(va7, va7)
+    base_test = _all_base_probs(te7, te7)
+    BASE_ORDER = ["logistic_regression", "random_forest", "xgboost", "finbert", "qwen"]
+
+    def _meta_matrix(probs, frame):
+        parts = [probs[k] for k in BASE_ORDER[:3]]
+        parts.append(frame["finbert_sentiment"].fillna(0.0).to_numpy(dtype=float).reshape(-1, 1))
+        parts.append(frame["qwen_sentiment"].fillna(0.0).to_numpy(dtype=float).reshape(-1, 1))
+        return np.hstack(parts)
+
+    meta_feature_names = [f"{m}_{c}" for m in BASE_ORDER[:3] for c in classes] + SENTIMENT_FEATURES
+    y_val = va7["label_3d"].to_numpy()
+    if len(va7) >= 20 and len(set(y_val)) > 1:
+        _split = len(va7) // 2
+        meta_idx = np.arange(_split)
+        sel_idx = np.arange(_split, len(va7))
+        sel_note = "meta-learner fitted on first chronological half of validation; selection + isotonic calibration on second half"
+    else:
+        meta_idx = np.arange(len(va7))
+        sel_idx = meta_idx
+        sel_note = "small validation set: meta-learner fitted on all validation data (selection/calibration estimates optimistic)"
+
+    meta = LogisticRegression(max_iter=1000, class_weight="balanced")
+    meta.fit(_meta_matrix(base_val, va7)[meta_idx], y_val[meta_idx])
+
+    def _meta_proba(probs, frame):
+        return align(meta.predict_proba(_meta_matrix(probs, frame)), list(meta.classes_), classes)
+
+    stacking_val = _meta_proba(base_val, va7)
+    stacking_test = _meta_proba(base_test, te7)
+
+    _weights = {}
+    for _name in BASE_ORDER:
+        _pred_labels = [classes[i] for i in base_val[_name][meta_idx].argmax(axis=1)]
+        _weights[_name] = max(float(balanced_accuracy_score(y_val[meta_idx], _pred_labels)), 0.01) ** 2
+    _w_total = sum(_weights.values())
+    _weights = {k: v / _w_total for k, v in _weights.items()}
+    mean_val = np.mean([base_val[k] for k in BASE_ORDER], axis=0)
+    mean_test = np.mean([base_test[k] for k in BASE_ORDER], axis=0)
+    weighted_val = sum(_weights[k] * base_val[k] for k in BASE_ORDER)
+    weighted_test = sum(_weights[k] * base_test[k] for k in BASE_ORDER)
+
+    calibrated_stack, stacking_cal_val, stacking_cal_test = None, stacking_val.copy(), stacking_test.copy()
+    calib_note = "calibration unavailable"
+    try:
+        if len(sel_idx) >= 10 and len(set(y_val[sel_idx])) > 1:
+            try:
+                from sklearn.frozen import FrozenEstimator
+                calibrated_stack = CalibratedClassifierCV(FrozenEstimator(meta), method="isotonic")
+            except Exception:
+                calibrated_stack = CalibratedClassifierCV(meta, method="isotonic", cv="prefit")
+            calibrated_stack.fit(_meta_matrix(base_val, va7)[sel_idx], y_val[sel_idx])
+            stacking_cal_val = align(calibrated_stack.predict_proba(_meta_matrix(base_val, va7)), list(calibrated_stack.classes_), classes)
+            stacking_cal_test = align(calibrated_stack.predict_proba(_meta_matrix(base_test, te7)), list(calibrated_stack.classes_), classes)
+            calib_note = "isotonic calibration fitted on the selection half of validation"
+    except Exception as exc:
+        calibrated_stack = None
+        calib_note = f"calibration failed ({exc}); uncalibrated stacking reported"
+
+    _val_strategies = {"simple_mean_ensemble": mean_val, "weighted_ensemble": weighted_val, "stacking_ensemble": stacking_val}
+    val_comparison = {}
+    for _name, _probs in _val_strategies.items():
+        _pred = [classes[i] for i in _probs[sel_idx].argmax(axis=1)]
+        _m = classification_metrics(y_val[sel_idx], _pred, _probs[sel_idx], classes)
+        _m["ece"] = expected_calibration_error(y_val[sel_idx], _probs[sel_idx], classes)
+        val_comparison[_name] = _m
+    best_name = min(val_comparison, key=lambda k: val_comparison[k]["brier_multiclass"])
+    chosen_name = "stacking_calibrated" if best_name == "stacking_ensemble" and calibrated_stack is not None else best_name
+
+    test_strategies = {
+        "simple_mean_ensemble": mean_test,
+        "weighted_ensemble": weighted_test,
+        "stacking_ensemble": stacking_test,
+        "stacking_calibrated": stacking_cal_test,
+    }
+    comparison = {}
+    for _name, _probs in test_strategies.items():
+        _pred = [classes[i] for i in _probs.argmax(axis=1)]
+        _m = classification_metrics(te7["label_3d"], _pred, _probs, classes)
+        _m["ece"] = expected_calibration_error(te7["label_3d"], _probs, classes)
+        _m["accuracy_ci_bootstrap_95"] = bootstrap_accuracy_ci(te7["label_3d"], _pred, n_resamples=100)
+        comparison[_name] = _m
+        print(_name, "test acc", round(_m["accuracy"], 4), "bal_acc", round(_m["balanced_accuracy"], 4),
+              "f1", round(_m["f1_macro"], 4), "brier", round(_m["brier_multiclass"], 4), "ece", round(_m["ece"], 4))
+
+    calibrators_out = []
+    if calibrated_stack is not None:
+        # sklearn stores the isotonic calibrators in different places depending on
+        # version: CalibratedClassifierCV.calibrators_ (older) or
+        # CalibratedClassifierCV.calibrated_classifiers_ -> .calibrators (newer).
+        _cc_list = list(getattr(calibrated_stack, "calibrated_classifiers_", None) or getattr(calibrated_stack, "calibrators_", None) or [])
+        for _ci, _cc in enumerate(_cc_list):
+            _cals = list(getattr(_cc, "calibrators", None) or getattr(_cc, "calibrators_", None) or [])
+            _cc_classes = getattr(_cc, "classes", None)
+            if _cc_classes is None:
+                _cc_classes = getattr(_cc, "classes_", None)
+            if _cc_classes is None:
+                _cc_classes = []
+            _cc_classes = list(_cc_classes)
+            for _j, _cal in enumerate(_cals):
+                _iso = getattr(_cal, "isotonic_", _cal)
+                if _j < len(_cc_classes):
+                    _cls = str(_cc_classes[_j])
+                elif _ci < len(classes):
+                    _cls = classes[_ci]
+                else:
+                    _cls = str(_j)
+                calibrators_out.append({
+                    "class": _cls,
+                    "x_thresholds": [float(x) for x in getattr(_iso, "X_thresholds_", [])],
+                    "y_thresholds": [float(y) for y in getattr(_iso, "y_thresholds_", [])],
+                })
+    enhanced07 = {
+        "notebook": "07_ensemble_comparison.ipynb",
+        "status": "ok",
+        "base_models": BASE_ORDER,
+        "meta_features": meta_feature_names,
+        "selection": sel_note,
+        "best_by_validation_brier": best_name,
+        "chosen_strategy": chosen_name,
+        "assembly_weights": _weights,
+        "validation_comparison": val_comparison,
+        "comparison": comparison,
+        "meta_learner": {
+            "type": "LogisticRegression",
+            "classes": [str(c) for c in meta.classes_],
+            "coefficients": meta.coef_.tolist(),
+            "intercepts": meta.intercept_.tolist(),
+        },
+        "calibration": {"method": "isotonic", "note": calib_note, "calibrators": calibrators_out},
+        "data_mode": sorted(set(eds["data_mode"])) if "data_mode" in eds.columns else ["unknown"],
+        "warning": "Stacking meta-learner and calibration are fitted on validation data only; test is evaluated once. FinBERT/Qwen pseudo-probabilities are a deterministic score mapping, not trained classifiers.",
+    }
+    print("chosen strategy:", chosen_name)
+except Exception as exc:
+    enhanced07 = {"notebook": "07_ensemble_comparison.ipynb", "status": "error", "error": str(exc)}
+    print("enhanced stacking unavailable; base comparison above still stands:", exc)
+save_result("07_ensemble_enhanced", enhanced07)
+save_result("07_ensemble_results", enhanced07)  # backward-compatible alias (supersedes lr/rf-only payload)
 """),
         md("""
 Next: `08_historical_backtesting.ipynb`.
@@ -1204,6 +1919,93 @@ plt.show()
 print("saved", chart_path)
 """),
         code("""
+# Enhanced backtest: enhanced XGBoost (notebook 06 recipe) on the chronological test
+# split, with simple transaction costs. Diagnostic only - overlapping 3d horizons are
+# approximated as sequential per-event returns, so this is NOT a tradable P&L simulation.
+enhanced_backtest = {"status": "skipped", "reason": "not run"}
+try:
+    import scipy.sparse as sp
+    import xgboost as xgb
+    from sklearn.preprocessing import LabelEncoder, StandardScaler
+
+    COST_RATE = 0.001  # 0.1% per unit of position turnover
+    ds8, _prices8 = load_enhanced_dataset()
+    ds8["lexicon_sentiment_score"] = ds8["text"].fillna("").astype(str).apply(lexicon_sentiment_score)
+    enh_train, enh_val, enh_test = chronological_split(ds8)
+    if len(enh_train) >= 10 and len(enh_test) >= 3 and "ret_3d" in enh_test.columns:
+        _tfidf8 = [c for c in ds8.columns if c.startswith("tfidf_")]
+        _vec8 = None
+        if not _tfidf8:
+            _vec8 = TfidfVectorizer(max_features=100, stop_words="english", ngram_range=(1, 2), sublinear_tf=True)
+            _vec8.fit(enh_train["text"].fillna("").astype(str))
+            _tfidf8 = _vec8.get_feature_names_out().tolist()
+        _num8 = [c for c in TECHNICAL_FEATURES + SENTIMENT_FEATURES + ["lexicon_sentiment_score"] if c in ds8.columns]
+        _scaler8 = StandardScaler().fit(enh_train[_num8].fillna(0.0)) if _num8 else None
+
+        def _mat8(frame):
+            text_m = _vec8.transform(frame["text"].fillna("").astype(str)) if _vec8 is not None else sp.csr_matrix(frame[_tfidf8].fillna(0.0).to_numpy(dtype=float))
+            if _scaler8 is None:
+                return text_m.tocsr()
+            return sp.hstack([text_m, sp.csr_matrix(_scaler8.transform(frame[_num8].fillna(0.0)))]).tocsr()
+
+        _enc8 = LabelEncoder().fit(enh_train["label_3d"])
+        _y8 = _enc8.transform(enh_train["label_3d"])
+        _cnt8 = np.maximum(np.bincount(_y8, minlength=len(_enc8.classes_)).astype(float), 1.0)
+        _w8 = len(_y8) / (len(_enc8.classes_) * _cnt8[_y8])
+        _model8 = xgb.XGBClassifier(
+            objective="multi:softprob", n_estimators=200, max_depth=6, learning_rate=0.05,
+            subsample=0.8, colsample_bytree=0.8, tree_method="hist",
+            scale_pos_weight=float(_cnt8.max() / _cnt8.min()),
+            random_state=RANDOM_STATE, eval_metric="mlogloss", num_class=len(_enc8.classes_),
+        ).fit(_mat8(enh_train), _y8, sample_weight=_w8)
+        _proba8 = _model8.predict_proba(_mat8(enh_test))
+        _pred8 = _enc8.inverse_transform(_proba8.argmax(axis=1))
+        _metrics8 = classification_metrics(enh_test["label_3d"], _pred8, _proba8, list(_enc8.classes_))
+        _metrics8["ece"] = expected_calibration_error(enh_test["label_3d"], _proba8, list(_enc8.classes_))
+        _metrics8["accuracy_ci_bootstrap_95"] = bootstrap_accuracy_ci(enh_test["label_3d"], _pred8, n_resamples=100)
+
+        _pos_map = {"bullish": 1.0, "bearish": -1.0, "neutral": 0.0}
+        _positions = np.array([_pos_map.get(str(p), 0.0) for p in _pred8], dtype=float)
+        _rets = pd.to_numeric(enh_test["ret_3d"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+        _prev = 0.0
+        _gross, _net, _costs = [], [], []
+        for _p, _r in zip(_positions, _rets):
+            _cost = COST_RATE * abs(_p - _prev)
+            _gross.append(_p * _r)
+            _net.append(_p * _r - _cost)
+            _costs.append(_cost)
+            _prev = _p
+        _gross = np.array(_gross); _net = np.array(_net)
+        _curve = np.cumprod(1.0 + _net)
+        _peak = np.maximum.accumulate(np.concatenate([[1.0], _curve]))[1:]
+        _drawdown = _curve / np.maximum(_peak, 1e-12) - 1.0
+        enhanced_backtest = {
+            "status": "ok",
+            "data_mode": sorted(set(ds8["data_mode"])) if "data_mode" in ds8.columns else ["unknown"],
+            "n_test": int(len(enh_test)),
+            "directional_accuracy": float(_metrics8["accuracy"]),
+            "test_accuracy": float(_metrics8["accuracy"]),
+            "test_balanced_accuracy": float(_metrics8["balanced_accuracy"]),
+            "metrics": _metrics8,
+            "cumulative_return_gross": float(np.prod(1.0 + _gross) - 1.0) if len(_gross) else 0.0,
+            "cumulative_return_net": float(np.prod(1.0 + _net) - 1.0) if len(_net) else 0.0,
+            "max_drawdown_net": float(_drawdown.min()) if len(_drawdown) else 0.0,
+            "sharpe_per_event_net": float(_net.mean() / _net.std(ddof=1)) if len(_net) > 1 and _net.std(ddof=1) > 0 else 0.0,
+            "cost_rate_per_unit_turnover": COST_RATE,
+            "total_cost": float(np.sum(_costs)),
+            "n_position_changes": int(np.sum(np.abs(np.diff(np.concatenate([[0.0], _positions]))) > 0)),
+            "return_basis": "raw ret_3d applied to signal position (diagnostic approximation; real evaluation uses benchmark-adjusted abnormal returns)",
+            "disclaimer": "Directional accuracy is not profitability. Simple 0.1% turnover cost only; no slippage, market impact, borrow, or survivorship modelling.",
+        }
+        print(json.dumps({k: enhanced_backtest[k] for k in ["status", "n_test", "directional_accuracy", "cumulative_return_net", "max_drawdown_net", "sharpe_per_event_net"]}, indent=2))
+    else:
+        enhanced_backtest = {"status": "skipped", "reason": "insufficient enhanced test rows or missing ret_3d"}
+except Exception as exc:
+    enhanced_backtest = {"status": "error", "error": str(exc)}
+    print("enhanced backtest unavailable:", exc)
+save_result("08_backtest_enhanced", enhanced_backtest)
+"""),
+        code("""
 summary = {
     "notebook": "08_historical_backtesting.ipynb",
     "data_mode": "live" if "is_synthetic" in evaluated.columns and not evaluated["is_synthetic"].any() else "synthetic-demo",
@@ -1211,7 +2013,8 @@ summary = {
     "embargo_days": 5,
     "test_accuracy": float(accuracy_score(actual, predicted)),
     "test_balanced_accuracy": float(balanced_accuracy_score(actual, predicted)),
-    "disclaimer": "Directional accuracy is not profitability. Transaction costs, slippage and survivorship bias are not modelled.",
+    "enhanced_backtest_status": enhanced_backtest.get("status", "skipped") if isinstance(globals().get("enhanced_backtest"), dict) else "skipped",
+    "disclaimer": "Directional accuracy is not profitability. The enhanced cell models a simple 0.1% turnover cost; slippage, market impact and survivorship bias are not modelled.",
 }
 print(json.dumps(summary, indent=2))
 save_result("08_backtest_results", summary)
@@ -1246,14 +2049,28 @@ from datetime import datetime, timezone
 import numpy as np
 import requests
 
-API_URL = os.environ.get("MARKETPULSE_API_URL", "http://localhost:8000/api").rstrip("/")
-TOKEN = os.environ.get("MARKETPULSE_TOKEN", "")
-if not TOKEN:
+def _colab_secret(name, prompt=None):
+    # Colab Secrets first (userdata), then env var - secrets do NOT auto-populate os.environ,
+    # and a stale env value must never shadow the current secret.
     try:
         from google.colab import userdata
-        TOKEN = userdata.get("MARKETPULSE_TOKEN")
+        value = (userdata.get(name) or "").strip()
+        if value:
+            return value
     except Exception:
-        TOKEN = getpass.getpass("Experiment token (hidden): ")
+        pass
+    value = os.environ.get(name, "").strip()
+    if value:
+        return value
+    return getpass.getpass(prompt).strip() if prompt else ""
+
+API_URL = (_colab_secret("MARKETPULSE_API_URL") or "http://localhost:8000/api").rstrip("/")
+TOKEN = _colab_secret("MARKETPULSE_TOKEN", "Experiment token (hidden): ")
+os.environ["MARKETPULSE_API_URL"] = API_URL
+os.environ["MARKETPULSE_TOKEN"] = TOKEN
+if "localhost" in API_URL or "127.0.0.1" in API_URL:
+    print("WARNING: API_URL is still localhost — set the MARKETPULSE_API_URL Colab secret "
+          "(with Notebook access ON) to your deployed backend, e.g. https://<host>/api")
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
 WORKER_ID = f"colab-shadow-{uuid.uuid4().hex[:8]}"
 MODEL_NAME = "colab-lexicon-baseline"
@@ -1398,7 +2215,7 @@ for path in result_files:
     print("-", path.name)
 """),
         code("""
-METRIC_KEYS = ("accuracy", "balanced_accuracy", "f1_macro", "f1", "precision", "recall", "brier_multiclass", "brier", "calibration_error", "mae", "mae_abnormal_return")
+METRIC_KEYS = ("accuracy", "balanced_accuracy", "f1_macro", "f1", "precision", "recall", "brier_multiclass", "brier", "calibration_error", "ece", "mae", "mae_abnormal_return")
 rows = []
 
 def walk(node, path=""):
@@ -1449,14 +2266,97 @@ if "data_mode" in dataset and any("synthetic" in str(m) or m == "demo" for m in 
     print("\\nWARNING: this error analysis uses SYNTHETIC SAMPLE DATA.")
 """),
         code("""
+# ECE summary + bootstrap confidence intervals (stored by notebooks 06-08) + lexicon CI here.
+if not metrics_table.empty and "ece" in metrics_table.columns and metrics_table["ece"].notna().any():
+    ece_table = metrics_table.dropna(subset=["ece"]).sort_values("ece")
+    print("ECE by model (lower is better calibrated):")
+    display(ece_table[["source", "accuracy", "balanced_accuracy", "f1_macro", "ece"]].head(20))
+else:
+    ece_table = pd.DataFrame()
+    print("No ECE values stored yet. Run enhanced notebooks 06/07/08 first.")
+
+ci_rows = []
+def _walk_ci(node, path=""):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if isinstance(value, list) and len(value) == 2 and ("ci" in str(key).lower() or "bootstrap" in str(key).lower()):
+                try:
+                    lo, hi = float(value[0]), float(value[1])
+                    ci_rows.append({"source": f"{path}/{key}", "ci_low": lo, "ci_high": hi, "ci_width": hi - lo})
+                except Exception:
+                    pass
+            if isinstance(value, (dict, list)):
+                _walk_ci(value, f"{path}/{key}" if path else str(key))
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            _walk_ci(value, f"{path}[{index}]")
+
+for _path in result_files:
+    try:
+        _walk_ci(json.loads(_path.read_text()), _path.stem)
+    except Exception:
+        continue
+stored_ci_df = pd.DataFrame(ci_rows)
+if not stored_ci_df.empty:
+    print("stored bootstrap CIs from enhanced notebooks:")
+    display(stored_ci_df.head(30))
+else:
+    print("No stored bootstrap CIs found yet (enhanced notebooks 06-08 store accuracy_ci_bootstrap_95).")
+
+lexicon_ci = bootstrap_accuracy_ci(dataset["label_3d"], dataset["predicted"]) if "predicted" in dataset.columns else [float("nan"), float("nan")]
+print("lexicon baseline accuracy 95% bootstrap CI (100 resamples):", lexicon_ci)
+
+def _dig(obj, *keys):
+    cur = obj
+    for k in keys:
+        if not isinstance(cur, dict) or k not in cur:
+            return float("nan")
+        cur = cur[k]
+    try:
+        return float(cur)
+    except Exception:
+        return float("nan")
+
+def _load_out(name):
+    p = OUTPUT_DIR / f"{name}.json"
+    try:
+        return json.loads(p.read_text()) if p.exists() else {}
+    except Exception:
+        return {}
+
+_r06 = _load_out("06_xgboost_enhanced_results") or _load_out("06_xgboost_results")
+_r07 = _load_out("07_ensemble_enhanced") or _load_out("07_ensemble_results")
+_r08 = _load_out("08_backtest_enhanced")
+_after07 = float("nan")
+if isinstance(_r07, dict) and isinstance(_r07.get("comparison"), dict) and _r07["comparison"]:
+    _after07 = max(_dig(v, "accuracy") for v in _r07["comparison"].values())
+_after08 = _dig(_r08, "test_accuracy")
+if not np.isfinite(_after08):
+    _after08 = _dig(_r08, "directional_accuracy")
+comparison_df = pd.DataFrame([
+    {"notebook": "06_xgboost_market_prediction (1d)", "before_reported_accuracy": 0.46, "after_measured_accuracy": _dig(_r06, "horizons", "1", "metrics", "accuracy")},
+    {"notebook": "07_ensemble_comparison", "before_reported_accuracy": 0.69, "after_measured_accuracy": _after07},
+    {"notebook": "08_historical_backtesting (synthetic)", "before_reported_accuracy": 0.23, "after_measured_accuracy": _after08},
+])
+comparison_df["change_pp"] = (comparison_df["after_measured_accuracy"] - comparison_df["before_reported_accuracy"]) * 100
+print("before = task-brief previously reported approximations (synthetic data); after = measured in THIS run's output JSONs (blank if not run).")
+display(comparison_df)
+"""),
+        code("""
 report = {
     "generated_at": datetime.now(timezone.utc).isoformat(),
     "notebooks_with_results": [path.stem for path in result_files],
     "metrics_rows": 0 if metrics_table.empty else int(len(metrics_table)),
+    "ece_rows": 0 if metrics_table.empty or "ece" not in metrics_table.columns else int(metrics_table["ece"].notna().sum()),
+    "bootstrap_ci": {
+        "lexicon_baseline_accuracy_95": globals().get("lexicon_ci"),
+        "stored_cis": (globals().get("stored_ci_df", pd.DataFrame()).to_dict("records") if not globals().get("stored_ci_df", pd.DataFrame()).empty else []),
+    },
+    "before_after_comparison": globals().get("comparison_df", pd.DataFrame()).fillna("").to_dict("records") if not globals().get("comparison_df", pd.DataFrame()).empty else [],
     "known_limitations": [
         "No real evaluated history may exist; synthetic sample results are not market evidence.",
-        "Directional accuracy is not profitability; costs and slippage are not modelled.",
-        "Transformer/LLM probabilities are uncalibrated unless a calibration artifact is verified.",
+        "Directional accuracy is not profitability; notebook 08 enhanced cell models a simple 0.1% turnover cost only (no slippage, market impact or survivorship modelling).",
+        "Transformer/LLM probabilities are uncalibrated unless calibration is fitted on validation data (see notebook 07 ECE/calibration).",
         "Entity mapping depends on a limited starter universe and alias list.",
         "Delayed sources are never treated as real-time.",
     ],
@@ -1468,6 +2368,7 @@ report = {
     ],
 }
 save_result("10_final_report_meta", report)
+save_result("10_final_report_enhanced", report)
 print(json.dumps(report, indent=2))
 """),
         md("""
