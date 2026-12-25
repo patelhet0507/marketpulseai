@@ -15,6 +15,7 @@ import MarketsPage from "@/pages/markets-page";
 import ModelLabPage from "@/pages/model-lab-page";
 import NotFoundPage from "@/pages/not-found-page";
 import NotificationsPage from "@/pages/notifications-page";
+import AdminPage from "@/pages/admin-page";
 import OperationsPage from "@/pages/operations-page";
 import OverviewPage from "@/pages/overview-page";
 import PredictionCentrePage from "@/pages/prediction-centre-page";
@@ -60,6 +61,9 @@ export default function App() {
             <Route path="/health" element={<ConnectorHealthPage />} />
             <Route element={<ProtectedRoute permission="audit:read" />}>
               <Route path="/operations" element={<OperationsPage />} />
+            </Route>
+            <Route element={<ProtectedRoute permission="users:manage" />}>
+              <Route path="/admin" element={<AdminPage />} />
             </Route>
             <Route path="/forbidden" element={<ForbiddenPage />} />
             <Route element={<ProtectedRoute permission="events:manage" />}>

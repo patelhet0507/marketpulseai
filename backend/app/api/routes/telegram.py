@@ -59,7 +59,15 @@ _MAX_MESSAGE_AGE_SECONDS = 600
 
 
 def _owner(ctx: AuthContext) -> str:
-    return ctx.user_id or BOOTSTRAP_OWNER_ID
+    """Per-account telegram preferences/links; never silently the owner's."""
+    if ctx.user_id:
+        return ctx.user_id
+    if ctx.kind in ("app", "anonymous-dev"):
+        return BOOTSTRAP_OWNER_ID
+    raise HTTPException(
+        status_code=403,
+        detail="Telegram settings require a user account; they are not shared across accounts",
+    )
 
 
 def _audit(db, request: Request, ctx: AuthContext, action: str, detail: dict | None = None) -> None:

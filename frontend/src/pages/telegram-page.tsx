@@ -208,7 +208,13 @@ export default function TelegramPage() {
                 <Pause className="h-3.5 w-3.5" /> Pause
               </Button>
             )}
-            <Button size="sm" variant="secondary" disabled={busy || !status.configured || !status.linked} onClick={sendTest}>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy || !status.configured || !status.linked}
+              title={!status.configured ? "Bot is not configured on the server (TELEGRAM_BOT_TOKEN unset)" : !status.linked ? "Link this account to the bot first (generate a code below)" : "Send a test message to your linked chat"}
+              onClick={sendTest}
+            >
               <Send className="h-3.5 w-3.5" /> Send test message
             </Button>
           </div>

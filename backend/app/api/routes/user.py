@@ -48,7 +48,22 @@ router = APIRouter(tags=["user"], dependencies=[Depends(require_api_key)])
 
 
 def _owner(ctx: AuthContext) -> str:
-    return ctx.user_id or BOOTSTRAP_OWNER_ID
+    """Resolve the owning account for per-user data.
+
+    Real user principals always carry their own id. The bootstrap owner is
+    only the fallback for the legacy single-key ("app") and anonymous-dev
+    principals, which are owner-scoped by design. Any other principal
+    without a user id (e.g. a personal key not tied to a user) must NOT
+    silently inherit the owner's settings/watchlists/notifications.
+    """
+    if ctx.user_id:
+        return ctx.user_id
+    if ctx.kind in ("app", "anonymous-dev"):
+        return BOOTSTRAP_OWNER_ID
+    raise HTTPException(
+        status_code=403,
+        detail="This resource requires a user account; it is not shared across accounts",
+    )
 
 
 def _request_ip(request: Request, settings) -> str | None:

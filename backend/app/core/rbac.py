@@ -62,6 +62,9 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
         Permission.NOTIFICATIONS_MANAGE,
         Permission.SETTINGS_MANAGE_OWN,
         Permission.SOURCES_READ,
+        # Own personal API keys only; effective key permissions remain
+        # limited to the key's scopes intersected with the role's.
+        Permission.API_KEYS_MANAGE,
     }),
     Role.RESEARCHER: frozenset({
         Permission.EVENTS_READ,

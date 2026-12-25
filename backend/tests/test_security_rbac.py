@@ -138,9 +138,15 @@ def test_backend_enforces_roles_and_no_privilege_escalation(sec_client, seeded_d
     assert client.patch(f"/api/auth/users/{admin['id']}", json={"role": "OWNER"}, headers=a_hdr).status_code == 403
     assert client.patch(f"/api/auth/users/{admin['id']}", json={"is_active": False}, headers=a_hdr).status_code == 400
 
-    # VIEWER cannot create API keys; a RESEARCHER's key with an 'admin' scope
-    # cannot exceed its owner's role permissions.
-    assert client.post("/api/auth/api-keys", json={"name": "bad-key", "scopes": ["admin"]}, headers=v_hdr).status_code == 403
+    # VIEWERs may create their own API keys, but a key's effective
+    # permissions are capped at its owner's role (an 'admin'-scoped viewer
+    # key still cannot administer users or read the audit log).
+    viewer_key = client.post("/api/auth/api-keys", json={"name": "viewer-key", "scopes": ["admin"]}, headers=v_hdr)
+    assert viewer_key.status_code == 201, viewer_key.text
+    v_key_hdr = {"X-API-Key": viewer_key.json()["token"]}
+    assert client.get("/api/overview", headers=v_key_hdr).status_code == 200
+    assert client.get("/api/audit", headers=v_key_hdr).status_code == 403
+    assert client.get("/api/auth/users", headers=v_key_hdr).status_code == 403
     key = client.post("/api/auth/api-keys", json={"name": "research-key", "scopes": ["admin"]}, headers=r_hdr)
     assert key.status_code == 201, key.text
     key_hdr = {"X-API-Key": key.json()["token"]}
