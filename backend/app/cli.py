@@ -27,9 +27,10 @@ def _session_or_hint():
     db = SessionLocal()
     try:
         db.execute(select(1))
-    except OperationalError:
+    except OperationalError as exc:
         print(
-            "Database schema is missing. Run 'alembic upgrade head' first.",
+            f"Database connection/query failed ({exc.orig.__class__.__name__ if exc.orig else exc}). "
+            "Check DATABASE_URL and that 'alembic upgrade head' has been run.",
             file=sys.stderr,
         )
         raise SystemExit(2)

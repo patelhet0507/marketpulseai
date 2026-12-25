@@ -108,6 +108,8 @@ def test_postgres_connection_pool_and_timeouts_configured():
     assert captured["pool_recycle"] == 900
     assert captured["connect_args"]["connect_timeout"] == 6
     assert "statement_timeout=20000" in captured["connect_args"]["options"]
+    # Settings are in seconds; the PostgreSQL GUC expects milliseconds.
+    assert "idle_in_transaction_session_timeout=300000" in captured["connect_args"]["options"]
 
 
 def test_health_endpoints_and_readiness(client, db):

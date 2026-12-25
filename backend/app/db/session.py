@@ -37,7 +37,10 @@ def build_engine(settings: Settings):
     if settings.db_idle_in_transaction_seconds:
         # Kill sessions stuck in idle transactions so pooled connections
         # are returned instead of held open (reduces Neon usage).
-        startup_options.append(f"idle_in_transaction_session_timeout={settings.db_idle_in_transaction_seconds}")
+        # NOTE: the PostgreSQL GUC is in milliseconds; the setting is seconds.
+        startup_options.append(
+            f"idle_in_transaction_session_timeout={settings.db_idle_in_transaction_seconds * 1000}"
+        )
     if startup_options:
         connect_args["options"] = " ".join(f"-c {opt}" for opt in startup_options)
     return create_engine(
