@@ -42,6 +42,9 @@ class TelegramPreferenceUpdate(BaseModel):
 class TelegramStatusOut(BaseModel):
     configured: bool
     mode: str
+    # One common bot (single server-side token) serves every account.
+    shared_bot: bool = True
+    bot_username: str | None = None
     linked: bool
     username: str | None = None
     linked_at: datetime | None = None

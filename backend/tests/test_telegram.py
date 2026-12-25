@@ -231,7 +231,10 @@ def test_link_code_flow_single_use_and_expiry(seeded_db):
     db.rollback()
 
 
-def test_chat_linked_to_other_user_cannot_be_stolen(seeded_db):
+def test_same_chat_can_link_multiple_accounts_on_common_bot(seeded_db):
+    # One common bot for all accounts: a chat is never "stolen" - linking it
+    # to a second account creates that account's own link row (still gated
+    # by a fresh single-use code issued to that account).
     db = seeded_db
     settings = tg_settings()
     owner, _fake = _link_chat(db, settings, chat_id=777001)
@@ -240,9 +243,24 @@ def test_chat_linked_to_other_user_cannot_be_stolen(seeded_db):
     db.commit()
     code, _ = create_link_code(db, other.id, settings)
     db.commit()
-    with pytest.raises(TelegramLinkError, match="already linked"):
-        redeem_link_code(db, settings, chat_id="777001", telegram_user_id="9", username="z", code=code)
-    db.rollback()
+    link = redeem_link_code(db, settings, chat_id="777001", telegram_user_id="9", username="z", code=code)
+    db.commit()
+    assert link.user_id == other.id
+    assert get_link_for_user(db, owner.id) is not None
+    assert get_link_for_user(db, other.id) is not None
+
+
+def test_start_deep_link_code_connects_account(seeded_db):
+    db = seeded_db
+    settings = tg_settings()
+    owner = _owner(db)
+    code, _ = create_link_code(db, owner.id, settings)
+    db.commit()
+    fake = FakeTelegramClient()
+    asyncio.run(handle_update(db, settings, fake, _update(88001, f"/start {code}")))
+    db.commit()
+    assert get_link_for_user(db, owner.id) is not None
+    assert any("Linked" in text for _chat, text in fake.sent)
 
 
 def test_status_and_link_code_api_never_expose_secrets(seeded_db, tg_client):

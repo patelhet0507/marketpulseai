@@ -100,14 +100,9 @@ def redeem_link_code(
             "Generate a new code in MarketPulse (Settings -> Telegram) and try again."
         )
     chat = str(chat_id)
-    existing_for_chat = db.scalar(
-        select(TelegramLink).where(TelegramLink.chat_id == chat, TelegramLink.status == "linked")
-    )
-    if existing_for_chat is not None and existing_for_chat.user_id != row.user_id:
-        raise TelegramLinkError(
-            "This Telegram chat is already linked to a different MarketPulse account. "
-            "Use /unlink there first if it is yours."
-        )
+    # Common-bot model: there is one bot (one server-side token) for every
+    # account, and the same Telegram chat may link to several accounts.
+    # Each account's link row is separate and keeps its own preferences.
     link = db.scalar(select(TelegramLink).where(TelegramLink.user_id == row.user_id))
     if link is None:
         link = TelegramLink(user_id=row.user_id, chat_id=chat)
@@ -131,10 +126,23 @@ def get_link_for_user(db: Session, user_id: str) -> TelegramLink | None:
 
 
 def get_link_for_chat(db: Session, chat_id: str) -> TelegramLink | None:
-    link = db.scalar(
-        select(TelegramLink).where(TelegramLink.chat_id == str(chat_id), TelegramLink.status == "linked")
+    """Most recently linked account for this (possibly shared) chat."""
+    return db.scalars(
+        select(TelegramLink)
+        .where(TelegramLink.chat_id == str(chat_id), TelegramLink.status == "linked")
+        .order_by(TelegramLink.linked_at.desc(), TelegramLink.updated_at.desc())
+    ).first()
+
+
+def get_links_for_chat(db: Session, chat_id: str) -> list[TelegramLink]:
+    """All accounts this chat is linked to (common-bot shared chats)."""
+    return list(
+        db.scalars(
+            select(TelegramLink)
+            .where(TelegramLink.chat_id == str(chat_id), TelegramLink.status == "linked")
+            .order_by(TelegramLink.linked_at.desc(), TelegramLink.updated_at.desc())
+        ).all()
     )
-    return link
 
 
 def touch_link(db: Session, link: TelegramLink) -> None:
@@ -149,6 +157,15 @@ def unlink(db: Session, user_id: str) -> bool:
     link.status = "unlinked"
     db.flush()
     return True
+
+
+def unlink_chat(db: Session, chat_id: str) -> int:
+    """Unlink this chat from every account (used by the /unlink command)."""
+    links = get_links_for_chat(db, chat_id)
+    for link in links:
+        link.status = "unlinked"
+    db.flush()
+    return len(links)
 
 
 def _aware(value: datetime) -> datetime:

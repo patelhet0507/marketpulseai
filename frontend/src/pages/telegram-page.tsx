@@ -1,9 +1,9 @@
-import { Link2, Pause, Play, Send, ShieldCheck, Unlink } from "lucide-react";
+import { ExternalLink, Link2, Pause, Play, Send, ShieldCheck, Unlink } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { PageHeader } from "@/components/common/page-header";
 import { Section } from "@/components/common/section";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
@@ -185,6 +185,11 @@ export default function TelegramPage() {
           <Badge variant={status.configured ? "bull" : "warn"}>
             bot {status.configured ? "configured" : "not configured"}
           </Badge>
+          {status.configured ? (
+            <Badge variant="outline">
+              one common bot for all accounts{status.bot_username ? ` · @${status.bot_username}` : ""}
+            </Badge>
+          ) : null}
           <Badge variant={status.linked ? "live" : "outline"}>
             {status.linked ? `linked${status.username ? ` · @${status.username}` : ""}` : "not linked"}
           </Badge>
@@ -220,9 +225,9 @@ export default function TelegramPage() {
       <Section title="Link your Telegram account" description="Short-lived, single-use code. Knowing your username is never enough to link.">
         <div className="space-y-3 px-4 py-3">
           <ol className="list-decimal space-y-1 pl-5 text-xs leading-5 text-muted">
-            <li>Open Telegram and start a conversation with your bot (send /start).</li>
-            <li>Generate a linking code here, then send <span className="mono text-ink">/link CODE</span> to the bot within 10 minutes.</li>
-            <li>Only this chat will receive your notifications. Use /unlink in Telegram or the button below to disconnect.</li>
+            <li>There is one common bot for every account — you do not set up a bot per account.</li>
+            <li>Generate a linking code here, then tap <span className="text-ink">Connect in Telegram</span> (or send <span className="mono text-ink">/link CODE</span> to the bot) within 10 minutes. The same Telegram chat may link to several accounts.</li>
+            <li>Only chats linked to your account receive your notifications. Use /unlink in Telegram or the button below to disconnect.</li>
           </ol>
           {linkCode ? (
             <div className="rounded-lg border border-accent/30 bg-accent/5 px-3.5 py-3">
@@ -231,6 +236,16 @@ export default function TelegramPage() {
               <p className="mt-1 text-[11px] text-muted">
                 Expires {formatDateTime(linkCode.expires_at)} · single use · never share it
               </p>
+              {status.bot_username ? (
+                <a
+                  href={`https://t.me/${status.bot_username}?start=${linkCode.code}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={buttonVariants({ size: "sm" }) + " mt-2.5"}
+                >
+                  <ExternalLink className="h-3.5 w-3.5" /> Connect in Telegram (one tap)
+                </a>
+              ) : null}
             </div>
           ) : null}
           <div className="flex flex-wrap items-center gap-1.5">

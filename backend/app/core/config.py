@@ -125,6 +125,9 @@ class Settings(BaseSettings):
     # Telegram intelligence bot (feature is disabled until a token is set;
     # the token is a backend secret and must never reach the frontend)
     telegram_bot_token: str = ""
+    # Username (without @) of the single common bot shared by all accounts,
+    # used for one-tap t.me deep-link connecting from the web UI.
+    telegram_bot_username: str = ""
     telegram_webhook_secret: str = ""
     telegram_mode: str = "webhook"  # webhook (production) | polling (local dev)
     telegram_poll_interval_seconds: int = 30

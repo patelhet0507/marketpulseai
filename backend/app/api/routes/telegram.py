@@ -87,12 +87,14 @@ def telegram_status(db: DbSession, settings: SettingsDep, ctx: AuthContext = Dep
     if not settings.telegram_configured:
         note = "Telegram bot is not configured on the server (TELEGRAM_BOT_TOKEN is unset)."
     elif link is None:
-        note = "Generate a linking code, then send /link CODE to the bot in Telegram."
+        note = "One common bot for all accounts: generate a code and tap Connect in Telegram, or send /link CODE to the bot."
     else:
-        note = "Linked. Manage categories, quiet hours and thresholds below."
+        note = "Linked to the common bot. Manage categories, quiet hours and thresholds below."
     return TelegramStatusOut(
         configured=settings.telegram_configured,
         mode=settings.telegram_mode,
+        shared_bot=True,
+        bot_username=settings.telegram_bot_username or None,
         linked=link is not None,
         username=link.telegram_username if link else None,
         linked_at=link.linked_at if link else None,

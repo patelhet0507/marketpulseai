@@ -127,7 +127,8 @@ Telegram bot (see `TELEGRAM_BOT_SETUP.md`; feature disabled until a token is set
 
 | Variable | Default | Required (prod) | Secret | Description |
 |---|---|---|---|---|
-| `TELEGRAM_BOT_TOKEN` | empty | Only to enable bot | **Yes** | BotFather token; backend env/secret store only, never frontend or git |
+| `TELEGRAM_BOT_TOKEN` | empty | Only to enable bot | **Yes** | BotFather token for the single common bot shared by all accounts; backend env/secret store only, never frontend or git |
+| `TELEGRAM_BOT_USERNAME` | empty | No | — | Common bot username without `@` (e.g. `MarketPulseAI_Bot`) enabling one-tap `t.me` deep-link connecting |
 | `TELEGRAM_WEBHOOK_SECRET` | empty | Yes in webhook mode | **Yes** | Shared secret Telegram echoes in `X-Telegram-Bot-Api-Secret-Token`; webhook rejects requests without it |
 | `TELEGRAM_MODE` | `webhook` | No | — | `webhook` (public HTTPS, production) or `polling` (local development) |
 | `TELEGRAM_POLL_INTERVAL_SECONDS` | `30` | No | — | Polling-mode `getUpdates` interval |

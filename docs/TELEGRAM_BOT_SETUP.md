@@ -52,7 +52,8 @@ changing any of them** — settings are read once at startup.
 
 | Variable | Purpose | Mandatory? | Example placeholder | Restart? |
 |---|---|---|---|---|
-| `TELEGRAM_BOT_TOKEN` | BotFather token; enables the whole feature | Yes, to enable bot | *(from BotFather)* | Yes |
+| `TELEGRAM_BOT_TOKEN` | BotFather token for the single common bot shared by all accounts; enables the whole feature | Yes, to enable bot | *(from BotFather)* | Yes |
+| `TELEGRAM_BOT_USERNAME` | Common bot username without `@`, for one-tap `t.me` deep-link connecting | No | `MarketPulseAI_Bot` | Yes |
 | `TELEGRAM_WEBHOOK_SECRET` | Shared secret Telegram must echo (`X-Telegram-Bot-Api-Secret-Token`) | Yes in webhook mode | *(generate: `python -c "import secrets; print(secrets.token_urlsafe(32))"`)* | Yes |
 | `TELEGRAM_MODE` | `webhook` (production) or `polling` (local dev only) | No (default `webhook`) | `webhook` | Yes |
 | `TELEGRAM_DIGEST_TIME` | Local time for daily/weekly digests | No | `08:00` | Yes |
@@ -159,18 +160,21 @@ This adds exactly four tables at revision `e7b3c9a45d18`:
 3. Verify:
 
 ```bash
-alembic current          # expect: e7b3c9a45d18 (head)
+alembic current          # expect: f3a9c8e2b714 (head)
 # Postgres:  \dt telegram_*
 # SQLite:    .tables | grep telegram
 ```
 
-4. How linking is stored: one `telegram_links` row per account
-   (user ↔ chat, unique on both, `status=linked|unlinked`), codes are
-   stored only as peppered hashes in `telegram_link_codes` (10-minute,
-   single-use, invalidated when a new code is issued), preferences are
-   one row per user, and every send/suppression is a
-   `telegram_deliveries` history row. Chat ids live only in the database
-   and are never returned by the API.
+4. How linking is stored: there is **one common bot for all accounts**
+   (one server-side `TELEGRAM_BOT_TOKEN`; accounts never create their own
+   bots). One `telegram_links` row per account (unique per user, and
+   unique per (user, chat) pair, `status=linked|unlinked`) — the same
+   Telegram chat may link to several accounts, each with its own
+   preferences and deliveries. Codes are stored only as peppered hashes
+   in `telegram_link_codes` (10-minute, single-use, invalidated when a
+   new code is issued), preferences are one row per user, and every
+   send/suppression is a `telegram_deliveries` history row. Chat ids
+   live only in the database and are never returned by the API.
 
 ## E. Background workers
 
@@ -211,8 +215,11 @@ polling mode the bot appears completely dead.
 3. Open the **Telegram** page (left sidebar, System group).
 4. Click **Generate linking code**. A 10-character one-time code appears
    (valid 10 minutes). It is shown once; only its hash is stored.
-5. In Telegram, send `/link YOURCODE` to your bot. Expect a
-   "Linked." reply. (No code? `/link` alone prints these instructions.)
+5. Connect to the common bot: either tap **Connect in Telegram (one tap)**
+   on the page (opens `t.me/<TELEGRAM_BOT_USERNAME>?start=YOURCODE`, which
+   links automatically), or in Telegram send `/link YOURCODE` to the bot.
+   Expect a "Linked." reply. (No code? `/link` alone prints these
+   instructions.)
 6. Verify: the Telegram page now shows **linked · @yourusername**, and
    click **Send test message** — the test must arrive in Telegram and
    appear in the delivery history on the same page.
@@ -306,9 +313,12 @@ curl https://<your-backend-host>/api/telegram/setup-status \
 - Chat ids are stored server-side and never returned by the API; the UI
   shows only linked status + username.
 - Every data command checks the link first; watchlists, preferences and
-  deliveries are always scoped to the linked user. A chat linked to
-  account A cannot read account B's data, and a second account cannot
-  steal a linked chat without `/unlink` from that chat first.
+  deliveries are always scoped to the linked user. The bot is common to
+  all accounts, and one chat may link to several accounts — but a chat
+  can only ever act on an account by redeeming a fresh code issued to
+  that account's authenticated session, and each account's data stays
+  scoped to its own rows. `/unlink` disconnects the chat from all
+  accounts at once.
 - Link/unlink/webhook/preference changes are written to the audit log
   (without codes or chat ids).
 

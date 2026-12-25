@@ -24,7 +24,10 @@ class TelegramLink(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "telegram_links"
     __table_args__ = (
         Index("ix_telegram_links_user_id", "user_id", unique=True),
-        Index("ix_telegram_links_chat_id", "chat_id", unique=True),
+        Index("ix_telegram_links_chat_id", "chat_id"),
+        # One common bot for all accounts: the same Telegram chat may be
+        # linked to several accounts (the row is still unique per user).
+        UniqueConstraint("user_id", "chat_id", name="uq_telegram_link_user_chat"),
     )
 
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)

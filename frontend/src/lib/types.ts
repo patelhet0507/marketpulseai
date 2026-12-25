@@ -541,6 +541,8 @@ export interface TelegramPreference {
 export interface TelegramStatus {
   configured: boolean;
   mode: string;
+  shared_bot?: boolean;
+  bot_username?: string | null;
   linked: boolean;
   username?: string | null;
   linked_at?: string | null;

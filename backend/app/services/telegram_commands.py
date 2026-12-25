@@ -34,11 +34,12 @@ from app.services.telegram import (
     format_message,
     format_timestamp,
     get_link_for_chat,
+    get_links_for_chat,
     get_preferences,
     redeem_link_code,
     split_message,
     touch_link,
-    unlink,
+    unlink_chat,
 )
 from app.services.telegram_client import TelegramError
 from app.services.telegram_dispatch import build_digest
@@ -136,13 +137,34 @@ async def handle_update(db: Session, settings: Settings, client, update: dict) -
 
     try:
         if command == "/start":
+            # Deep-link entry (t.me/<bot>?start=CODE from the web UI): the
+            # payload is a linking code, redeem it immediately so connecting
+            # to the common bot is a single tap. One chat may link to many
+            # accounts on the shared bot.
+            if args:
+                try:
+                    redeem_link_code(
+                        db, settings,
+                        chat_id=chat_id,
+                        telegram_user_id=str(sender.get("id") or "") or None,
+                        username=(str(sender.get("username")) if sender.get("username") else None),
+                        code=args[0],
+                    )
+                except TelegramLinkError as exc:
+                    return await _reply(client, chat_id, format_message("Link failed", [(None, esc(str(exc)))], footer=FOOTER))
+                db.flush()
+                body = "Linked. This common MarketPulse bot now connects this chat to your account. Send /help for commands."
+                return await _reply(client, chat_id, format_message("MarketPulse AI", [(None, esc(body))], footer=FOOTER))
             if link is not None:
+                accounts = len(get_links_for_chat(db, chat_id))
                 body = "This chat is linked to your MarketPulse account. Send /help for commands."
+                if accounts > 1:
+                    body = f"This chat is linked to {accounts} MarketPulse accounts on the common bot. Send /help for commands."
             else:
                 body = (
-                    "Welcome. To link this chat securely: open MarketPulse AI -> Settings -> Telegram, "
-                    "generate a linking code, then send /link CODE here within 10 minutes. "
-                    "Codes are single-use; never share yours."
+                    "Welcome. This is the common MarketPulse bot for all accounts. "
+                    "Open MarketPulse AI -> Settings -> Telegram and tap Connect, or generate a linking code "
+                    "and send /link CODE here within 10 minutes. Codes are single-use; never share yours."
                 )
             return await _reply(client, chat_id, format_message("MarketPulse AI", [(None, esc(body))], footer=FOOTER))
         if command == "/help":
@@ -193,9 +215,12 @@ async def handle_update(db: Session, settings: Settings, client, update: dict) -
             return await _reply(client, chat_id, format_message("Status", [(None, body)], footer=FOOTER))
 
         if command == "/unlink":
-            unlink(db, user_id)
+            removed = unlink_chat(db, chat_id)
             db.flush()
-            return await _reply(client, chat_id, format_message("Unlinked", [(None, esc("This chat is disconnected. No further Telegram notifications will be sent to it."))], footer=FOOTER))
+            body = "This chat is disconnected from all MarketPulse accounts. No further Telegram notifications will be sent to it."
+            if removed > 1:
+                body = f"This chat was unlinked from {removed} MarketPulse accounts. No further Telegram notifications will be sent to it."
+            return await _reply(client, chat_id, format_message("Unlinked", [(None, esc(body))], footer=FOOTER))
 
         if command in {"/pause", "/resume"}:
             prefs.paused = command == "/pause"
