@@ -1,7 +1,7 @@
 # Core backend (Python >= 3.11)
 fastapi>=0.115,<1.0
 uvicorn[standard]>=0.30
-SQLAlchemy>=2.0,<3.0
+SQLAlchemy>=2.1.10,<3.0
 alembic>=1.13
 pydantic>=2.7,<3.0
 pydantic-settings>=2.3
