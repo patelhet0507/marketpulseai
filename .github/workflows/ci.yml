@@ -34,7 +34,7 @@ jobs:
             git fetch -q --depth=1 origin "refs/pull/${{ github.event.pull_request.number }}/head"
             git checkout -q FETCH_HEAD
           fi
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -102,7 +102,7 @@ jobs:
             git fetch -q --depth=1 origin "refs/pull/${{ github.event.pull_request.number }}/head"
             git checkout -q FETCH_HEAD
           fi
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -145,7 +145,7 @@ jobs:
             git fetch -q --depth=1 origin "refs/pull/${{ github.event.pull_request.number }}/head"
             git checkout -q FETCH_HEAD
           fi
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - uses: actions/setup-node@v4
