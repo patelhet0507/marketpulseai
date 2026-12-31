@@ -2,67 +2,13 @@
 
 from __future__ import annotations
 
-import re
 import secrets
 import time
-import logging as _log_module
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.config import Settings
 from app.core.logging import component_var, correlation_var, duration_ms_var, status_var
-
-_RENDER_HOST_PATTERN = re.compile(r"^[a-z][a-z0-9-]*\.onrender\.com$")
-
-
-class RenderHostValidationMiddleware:
-    """Middleware that allows Render project hostnames while preserving
-    Starlette TrustedHostMiddleware security for all other hosts.
-
-    This runs as the outermost middleware: if the Host header matches the
-    Render project pattern (<slug>.onrender.com), the request is allowed
-    through and downstream security middleware still apply. For all other
-    hosts, the TrustedHostMiddleware validation is preserved.
-    """
-
-    def __init__(self, app: ASGIApp, trusted_host_list: list[str]):
-        self._app = app
-        self._trusted_host_list = trusted_host_list
-        self._logger = _log_module.getLogger(__name__)
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await self._app(scope, receive, send)
-            return
-
-        # Extract Host header
-        host_header = None
-        for name, value in scope.get("headers", []):
-            if name.lower() == b"host":
-                try:
-                    host_header = value.decode() if isinstance(value, bytes) else value
-                except Exception:
-                    host_header = None
-                break
-
-        if host_header:
-            host_lower = host_header.lower()
-            # Allow Render project hostnames: <slug>.onrender.com
-            if _RENDER_HOST_PATTERN.match(host_lower):
-                self._logger.warning(
-                    f"Render host allowed via pattern: {host_lower}",
-                    extra={"host_header": host_lower},
-                )
-                # Allow the request; downstream middleware (TrustedHostMiddleware,
-                # SecurityMiddleware, etc.) still apply their checks.
-                await self._app(scope, receive, send)
-                return
-
-        # For non-Render hosts, pass through to the next middleware.
-        # The existing TrustedHostMiddleware will validate against
-        # the trusted_host_list, rejecting arbitrary/untrusted hosts.
-        await self._app(scope, receive, send)
-        return
 
 _TOO_LARGE = b'{"detail":"Request body too large"}'
 _TOO_LARGE_HEADERS = [
@@ -100,7 +46,7 @@ class SecurityMiddleware:
         if host_header:
             import logging as _log
             _logger = _log.getLogger(__name__)
-            _logger.warning(
+            _logger.debug(
                 f"SecurityMiddleware Host header: {host_header} | path: {path}",
                 extra={"host_header": host_header, "path": path},
             )

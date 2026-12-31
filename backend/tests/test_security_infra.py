@@ -202,3 +202,25 @@ def test_audit_sanitization_and_no_secret_leakage():
     serialized = str(cleaned)
     assert "Str0ng-Passphrase!2026" not in serialized
     assert "mpk_abcdefghijklmnop" not in serialized
+
+
+def test_render_external_hostname_trusted_for_health_probes(monkeypatch):
+    """Render's injected RENDER_EXTERNAL_HOSTNAME must pass TrustedHostMiddleware."""
+    from app import main as main_module
+
+    settings = _settings(
+        render_external_hostname="MarketPulseAI-2JV4.onrender.com",
+        trusted_hosts="localhost,127.0.0.1,testserver",
+        rate_limit_enabled=False,
+    )
+    assert "marketpulseai-2jv4.onrender.com" in settings.trusted_host_list
+    monkeypatch.setattr(main_module, "get_settings", lambda: settings)
+
+    client = TestClient(main_module.create_app())
+    ok = client.get("/api/health/live", headers={"Host": "marketpulseai-2jv4.onrender.com"})
+    assert ok.status_code == 200
+    assert ok.json() == {"status": "live"}
+    assert client.get("/api/health/live", headers={"Host": "evil.example"}).status_code == 400
+
+    no_wildcard = _settings(render_external_hostname="*")
+    assert "*" not in no_wildcard.trusted_host_list

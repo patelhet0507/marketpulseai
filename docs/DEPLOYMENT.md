@@ -32,5 +32,9 @@
 
 ## CORS/HTTPS
 - Set `CORS_ORIGINS` to exact frontend URL.
-- Set `TRUSTED_HOSTS` to backend hostname.
+- Set `TRUSTED_HOSTS` to backend hostname **and** every `CORS_ORIGINS` hostname
+  (production startup validates that CORS origins are trusted hosts).
+- Render automatically sets `RENDER_EXTERNAL_HOSTNAME`; the backend trusts that
+  exact hostname so Render's `/api/health/live` probe returns `200` rather than
+  `400 Bad Request` from `TrustedHostMiddleware`.
 - Use HTTPS everywhere in production.

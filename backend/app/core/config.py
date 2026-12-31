@@ -172,6 +172,8 @@ class Settings(BaseSettings):
     auth_cookie_secure: bool | None = None  # defaults to is_production
     auth_cookie_domain: str | None = None
     trusted_hosts: str = "localhost,127.0.0.1,testserver"
+    # Automatically set by Render to the service's external hostname.
+    render_external_hostname: str = ""
     trust_proxy_headers: bool = False
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     max_request_body_bytes: int = 1_000_000
@@ -291,7 +293,13 @@ class Settings(BaseSettings):
 
     @property
     def trusted_host_list(self) -> list[str]:
-        return [host.strip() for host in self.trusted_hosts.split(",") if host.strip()]
+        hosts = [host.strip() for host in self.trusted_hosts.split(",") if host.strip()]
+        # Render sets RENDER_EXTERNAL_HOSTNAME for every web service. Trust that exact
+        # hostname so Render's /api/health/live probe is not rejected by TrustedHostMiddleware.
+        render_host = self.render_external_hostname.strip().lower()
+        if render_host and "*" not in render_host and render_host not in hosts:
+            hosts.append(render_host)
+        return hosts
 
     @property
     def is_production(self) -> bool:

@@ -12,7 +12,8 @@ Source of truth: `backend/app/core/config.py` (Pydantic settings, env/.env). Bac
 | CREDENTIAL_ENCRYPTION_KEY | Fernet key for encrypted provider creds/bot tokens | Recommended | Fernet key | `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` | credentials/telegram bot tokens | Set explicitly |
 | PLATFORM_OWNER_EMAIL | Promote existing account to owner+SUPERADMIN at startup | Recommended | `patelhet.0507@gmail.com` | your account email | startup bootstrap | Set to existing owner account |
 | CORS_ORIGINS | Allowed frontend origins | Yes (prod) | `https://your-app.vercel.app` | your frontend URL | CORS middleware | exact origins, no `*` |
-| TRUSTED_HOSTS | Allowed Host headers | Yes (prod) | `marketpulseai-2jv4.onrender.com` | backend host | TrustedHostMiddleware | include backend domain |
+| TRUSTED_HOSTS | Allowed Host headers | Yes (prod) | `marketpulseai-2jv4.onrender.com, your-app.vercel.app` | backend + frontend hostnames | TrustedHostMiddleware | must include backend domain AND every `CORS_ORIGINS` hostname or production startup fails |
+| RENDER_EXTERNAL_HOSTNAME | Render's auto-injected service hostname | Auto (Render) | `marketpulseai-2jv4.onrender.com` | set by Render | TrustedHostMiddleware | trusted automatically for Render health checks; no manual entry needed |
 | FRONTEND_URL | Public frontend base URL for reset links | Recommended | `https://your-app.vercel.app` | Vercel domain | password reset emails | HTTPS, no trailing slash |
 | REGISTRATION_ENABLED | Allow `/auth/register` | No | `true` | you set | auth routes | as desired |
 | PASSWORD_RESET_ENABLED | Enable reset email flow | No | `true` | you set | auth routes | true when SMTP set |
