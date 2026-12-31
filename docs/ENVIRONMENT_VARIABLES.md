@@ -31,6 +31,9 @@ Source of truth: `backend/app/core/config.py` (Pydantic settings, env/.env). Bac
 | TELEGRAM_WEBHOOK_SECRET | Webhook secret token | Recommended | random string | you generate | webhook auth | set + register with Telegram |
 | TELEGRAM_VERIFICATION_SECRET | HMAC pepper for verification codes | Recommended | random string | you generate | telegram verification | backend only |
 | TELEGRAM_MODE | webhook or polling | No | `webhook` | you set | telegram | webhook in prod |
+| TELEGRAM_DISCLAIMER_TIME | Daily SEBI disclaimer send time (recipient local) | No | `08:00` | you set | telegram disclaimer | optional |
+| TELEGRAM_DISCLAIMER_TIMEZONE | Fallback timezone for disclaimer delivery dates | No | `Asia/Kolkata` | you set | telegram disclaimer | optional; per-user preference wins |
+| TELEGRAM_DISCLAIMER_INTERVAL_MINUTES | Disclaimer scheduler check interval | No | `15` | you set | telegram disclaimer | optional |
 | ANGELONE_API_KEY | Angel One SmartAPI key | For Angel One | from portal | SmartAPI portal | angelone | secret |
 | ANGELONE_CLIENT_CODE | Angel One client code | For Angel One | your client id | Angel One account | angelone | secret-ish |
 | ANGELONE_PIN | Angel One PIN/password for API login | For Angel One | your PIN | Angel One | angelone | secret |
@@ -50,3 +53,100 @@ See `.env.example` for the full list (all defaults present in code).
 | VITE_FIREBASE_* | Firebase web push public config | Only if push enabled | from Firebase console | Firebase project settings |
 
 **Never put** DB URLs, JWT secrets, SMTP passwords, Telegram bot tokens, Angel One creds, encryption keys, or provider secrets in frontend env.
+
+## Complete settings index (all remaining Settings fields)
+
+Every other `Settings` field, with its code default. Set via environment to override.
+
+| Variable | Default |
+|---|---|
+| APP_NAME | `MarketPulse AI` |
+| LOG_LEVEL | `INFO` |
+| API_PREFIX | `/api` |
+| ECHO_SQL | `False` |
+| DB_POOL_SIZE | `10` |
+| DB_MAX_OVERFLOW | `10` |
+| DB_POOL_TIMEOUT | `10` |
+| DB_POOL_RECYCLE | `1800` |
+| DB_CONNECT_TIMEOUT | `10` |
+| DB_IDLE_IN_TRANSACTION_SECONDS | `60` |
+| DB_STATEMENT_TIMEOUT_MS | *(unset)* |
+| LOG_FORMAT | `text` |
+| EXPERIMENT_TOKEN | *(unset)* |
+| TOKEN_HASH_PEPPER | `marketpulse-token-v1` |
+| AUTH_ISSUER | `marketpulse-ai` |
+| AUTH_AUDIENCE | `marketpulse-ai-api` |
+| ACCESS_TOKEN_TTL_SECONDS | `900` |
+| REFRESH_TOKEN_TTL_SECONDS | `604800` |
+| AUTH_REQUIRE_ACTIVATION | `False` |
+| PASSWORD_MIN_LENGTH | `12` |
+| PASSWORD_MAX_LENGTH | `128` |
+| BCRYPT_ROUNDS | `12` |
+| AUTH_COOKIE_SAMESITE | `lax` |
+| AUTH_COOKIE_DOMAIN | *(unset)* |
+| TRUST_PROXY_HEADERS | `False` |
+| MAX_REQUEST_BODY_BYTES | `1000000` |
+| SECURITY_HEADERS_ENABLED | `True` |
+| HSTS_MAX_AGE_SECONDS | `31536000` |
+| RATE_LIMIT_ENABLED | `True` |
+| RATE_LIMIT_PER_MINUTE | `240` |
+| RATE_LIMIT_AUTH_PER_MINUTE | `10` |
+| RATE_LIMIT_RECOVERY_PER_HOUR | `5` |
+| RATE_LIMIT_RESEARCH_PER_MINUTE | `20` |
+| ENABLE_GDELT | `True` |
+| ENABLE_RSS | `True` |
+| ENABLE_SEC_EDGAR | `True` |
+| ENABLE_FRED | `False` |
+| ENABLE_YAHOO_PRICES | `False` |
+| X_BEARER_TOKEN | *(unset)* |
+| REDDIT_CLIENT_ID | *(unset)* |
+| REDDIT_CLIENT_SECRET | *(unset)* |
+| REDDIT_USER_AGENT | `MarketPulseAI/1.0` |
+| ANGELONE_ENABLED | `True` |
+| ANGELONE_HISTORICAL_ENABLED | `True` |
+| ANGELONE_STREAM_ENABLED | `False` |
+| ANGELONE_PREFERRED_EXCHANGE | `NSE` |
+| ANGELONE_DEFAULT_MODE | `QUOTE` |
+| ANGELONE_TOKEN_REFRESH_MARGIN_SECONDS | `300` |
+| ANGELONE_RATE_LIMIT_PER_SECOND | `1.0` |
+| ANGELONE_WS_HEARTBEAT_SECONDS | `10` |
+| ANGELONE_WS_RECONNECT_MAX_SECONDS | `120` |
+| HTTP_TIMEOUT_SECONDS | `20.0` |
+| FINBERT_MODEL_NAME | `ProsusAI/finbert` |
+| QWEN_MODEL_NAME | `Qwen/Qwen2.5-1.5B-Instruct` |
+| ENABLE_TRANSFORMERS | `False` |
+| MODEL_CACHE_DIR | `D:\projects\marketpulseai\backend\.model_cache` |
+| FCM_ENABLED | `False` |
+| FCM_SERVICE_ACCOUNT_JSON | *(unset)* |
+| FCM_PROJECT_ID | *(unset)* |
+| TELEGRAM_POLL_INTERVAL_SECONDS | `30` |
+| TELEGRAM_MARKET_SCAN_INTERVAL_MINUTES | `15` |
+| TELEGRAM_DISPATCH_INTERVAL_SECONDS | `30` |
+| TELEGRAM_NORMAL_BATCH_DELAY_MINUTES | `15` |
+| TELEGRAM_MAX_SEND_ATTEMPTS | `3` |
+| TELEGRAM_DIGEST_TIME | `08:00` |
+| DEMO_MODE | `False` |
+| SCHEDULER_ENABLED | `False` |
+| INGESTION_INTERVAL_MINUTES | `30` |
+| EVALUATION_INTERVAL_MINUTES | `60` |
+| PRICE_REFRESH_INTERVAL_MINUTES | `1440` |
+| PRICE_STALE_AFTER_DAYS | `4` |
+| PRICE_JUMP_SUSPECT_THRESHOLD | `0.35` |
+| PREDICTION_EXPIRY_DAYS | `90` |
+| EVALUATION_MIN_SAMPLES | `10` |
+| OUTCOME_MAX_SESSION_SHIFT | `3` |
+| AUTO_SEED_ON_STARTUP | `False` |
+| JOB_RETRY_BASE_SECONDS | `30` |
+| JOB_RETRY_MAX_SECONDS | `900` |
+| JOB_STALE_AFTER_SECONDS | `1800` |
+| JOB_TIMEOUT_SECONDS | `600` |
+| SCHEDULER_LEASE_SECONDS | `300` |
+| COLAB_MAX_ATTEMPTS | `3` |
+| ALERT_REPEATED_FAILURES | `3` |
+| ALERT_RATE_LIMITS | `2` |
+| ALERT_FAILED_JOBS | `5` |
+| ALERT_EXPIRED_LEASES | `1` |
+| ALERT_STALE_DATA_HOURS | `48` |
+| ALERT_WEBHOOK_ENABLED | `False` |
+| ALERT_WEBHOOK_URL | *(unset)* |
+| ALERT_WEBHOOK_TIMEOUT_SECONDS | `5.0` |

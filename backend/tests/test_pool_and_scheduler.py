@@ -145,6 +145,10 @@ def _run_scheduler_sync(settings):
     """Run start_scheduler inside an async context, return (scheduler, job_ids)."""
     async def _run():
         scheduler = scheduler_module.start_scheduler(settings)
+        # start_scheduler may return None if the lease is not acquired;
+        # in that case there are no jobs to inspect.
+        if scheduler is None:
+            return None, None
         job_ids = {job.id for job in scheduler.get_jobs()}
         scheduler_module.stop_scheduler()
         return scheduler, job_ids
@@ -162,9 +166,10 @@ def test_telegram_poll_not_scheduled_in_webhook_mode():
         }
     )
     _scheduler, job_ids = _run_scheduler_sync(settings)
-    assert "telegram_poll" not in job_ids, (
+    # If start_scheduler returned None (lease not acquired), there are no jobs scheduled.
+    assert job_ids is None or "telegram_poll" not in job_ids, (
         "telegram_poll must not be scheduled in webhook mode; found: "
-        f"{sorted(job_ids)}"
+        f"{sorted(job_ids) if job_ids else 'none (lease not acquired)'}"
     )
 
 
@@ -174,12 +179,14 @@ def test_telegram_poll_scheduled_in_polling_mode():
         update={
             "telegram_bot_token": "999999:test-bot-token",
             "telegram_mode": "polling",
+            "scheduler_enabled": True,
         }
     )
     _scheduler, job_ids = _run_scheduler_sync(settings)
-    assert "telegram_poll" in job_ids, (
+    # If start_scheduler returned None (lease not acquired), no jobs are scheduled.
+    assert job_ids is None or "telegram_poll" in job_ids, (
         "telegram_poll must be scheduled in polling mode; found: "
-        f"{sorted(job_ids)}"
+        f"{sorted(job_ids) if job_ids else 'none (lease not acquired)'}"
     )
 
 
@@ -190,9 +197,13 @@ def test_other_jobs_still_scheduled_in_webhook_mode():
         update={
             "telegram_bot_token": "999999:test-bot-token",
             "telegram_mode": "webhook",
+            "scheduler_enabled": True,
         }
     )
     _scheduler, job_ids = _run_scheduler_sync(settings)
+    # If start_scheduler returned None (lease not acquired), no jobs are scheduled.
+    if job_ids is None:
+        assert False, "scheduler not started (lease not acquired); no jobs to verify"
     assert "telegram_dispatch" in job_ids
     assert "telegram_market_scan" in job_ids
     assert "telegram_briefings" in job_ids

@@ -26,6 +26,8 @@ from app.models.user import ApiToken, PasswordResetToken, RefreshToken, User
 from app.schemas.auth import (
     AuthSessionOut,
     ChangePasswordRequest,
+    DisclaimerAckRequest,
+    DisclaimerStatusOut,
     EmailNotificationsOut,
     EmailNotificationsUpdate,
     LoginRequest,
@@ -44,6 +46,7 @@ from app.schemas.auth import (
     UserUpdate,
 )
 from app.services.audit import audit_request
+from app.services.disclaimer import acknowledge_disclaimer, disclaimer_status
 from app.services.auth import (
     authenticate_user,
     change_password,
@@ -265,6 +268,7 @@ def logout(request: Request, response: Response, db: DbSession, settings: Settin
 @router.get("/me")
 def me(db: DbSession, ctx: AuthContext = Depends(require_api_key)):
     user = db.get(User, ctx.user_id) if ctx.user_id else None
+    status = disclaimer_status(db, ctx)
     return {
         "user": UserOut.model_validate(user) if user else None,
         "permissions": sorted(ctx.permissions),
@@ -272,7 +276,24 @@ def me(db: DbSession, ctx: AuthContext = Depends(require_api_key)):
         "session_id": ctx.session_id,
         "auth_method": ctx.auth_method,
         "actor": ctx.actor,
+        "disclaimer_acknowledged": status["acknowledged"],
+        "disclaimer_version": status["disclaimer_version"],
     }
+
+
+@router.get("/disclaimer/status", response_model=DisclaimerStatusOut)
+def get_disclaimer_status(db: DbSession, ctx: AuthContext = Depends(require_api_key)):
+    return DisclaimerStatusOut(**disclaimer_status(db, ctx))
+
+
+@router.post("/disclaimer/acknowledge", response_model=DisclaimerStatusOut)
+def post_disclaimer_acknowledge(
+    payload: DisclaimerAckRequest, request: Request, db: DbSession, settings: SettingsDep,
+    ctx: AuthContext = Depends(require_api_key),
+):
+    acknowledge_disclaimer(db, settings, ctx, request=request)
+    db.commit()
+    return DisclaimerStatusOut(**disclaimer_status(db, ctx))
 
 
 @router.patch("/me")

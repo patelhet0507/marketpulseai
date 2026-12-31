@@ -46,6 +46,15 @@ export interface AuthState {
   role: Role | null;
   session_id: string | null;
   auth_method: string | null;
+  /** SEBI disclaimer acknowledgement for the current login session family. */
+  disclaimer_acknowledged?: boolean;
+  disclaimer_version?: string;
+}
+
+export interface DisclaimerStatus {
+  acknowledged: boolean;
+  required: boolean;
+  disclaimer_version: string;
 }
 
 export interface UserSessionInfo {

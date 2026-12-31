@@ -9,17 +9,20 @@ import {
   type ReactNode,
 } from "react";
 import { ApiError, api, setBearerTokenProvider, setStoredApiKey, setUnauthorizedHandler } from "@/lib/api";
-import type { AuthConfig, AuthSession, AuthState, UserProfile } from "@/lib/types";
+import type { AuthConfig, AuthSession, AuthState, DisclaimerStatus, UserProfile } from "@/lib/types";
 
 interface AuthContextValue extends AuthState {
   config: AuthConfig | null;
   loading: boolean;
   sessionExpired: boolean;
+  /** True while the signed-in user still owes this login's SEBI disclaimer acknowledgement. */
+  disclaimerPending: boolean;
   hasPermission: (permission: string) => boolean;
   login: (email: string, password: string) => Promise<void>;
   register: (email: string, displayName: string, password: string) => Promise<string | undefined>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<boolean>;
+  acknowledgeDisclaimer: () => Promise<void>;
   updateProfile: (displayName: string) => Promise<UserProfile>;
 }
 
@@ -29,6 +32,10 @@ const EMPTY_STATE: AuthState = {
   role: null,
   session_id: null,
   auth_method: null,
+  // Anonymous / no-auth sessions have nothing to acknowledge; the backend
+  // reports acknowledged=true for them (and for a real user only once the
+  // current login family has acknowledged).
+  disclaimer_acknowledged: true,
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -57,6 +64,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       role: me.role,
       session_id: me.session_id,
       auth_method: me.auth_method,
+      disclaimer_acknowledged: me.disclaimer_acknowledged ?? true,
+      disclaimer_version: me.disclaimer_version,
     });
     setSessionExpired(false);
   }, []);
@@ -138,6 +147,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const acknowledgeDisclaimer = useCallback(async () => {
+    const status = await api.post<DisclaimerStatus>("/auth/disclaimer/acknowledge", { acknowledged: true });
+    setState((prev) => ({
+      ...prev,
+      disclaimer_acknowledged: status.acknowledged,
+      disclaimer_version: status.disclaimer_version,
+    }));
+  }, []);
+
   const updateProfile = useCallback(async (displayName: string) => {
     const updated = await api.patch<UserProfile>("/auth/me", { display_name: displayName });
     setState((prev) => ({ ...prev, user: updated }));
@@ -154,9 +172,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [config?.auth_required, state.permissions, state.user],
   );
 
+  const disclaimerPending = Boolean(state.user) && state.disclaimer_acknowledged === false;
+
   const value = useMemo<AuthContextValue>(
-    () => ({ ...state, config, loading, sessionExpired, hasPermission, login, register, logout, refreshSession, updateProfile }),
-    [state, config, loading, sessionExpired, hasPermission, login, register, logout, refreshSession, updateProfile],
+    () => ({ ...state, config, loading, sessionExpired, disclaimerPending, hasPermission, login, register, logout, refreshSession, acknowledgeDisclaimer, updateProfile }),
+    [state, config, loading, sessionExpired, disclaimerPending, hasPermission, login, register, logout, refreshSession, acknowledgeDisclaimer, updateProfile],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

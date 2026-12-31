@@ -42,6 +42,17 @@ class RefreshRequest(BaseModel):
     refresh_token: str | None = Field(default=None, max_length=2048)
 
 
+class DisclaimerStatusOut(BaseModel):
+    acknowledged: bool
+    required: bool = False
+    disclaimer_version: str = "1"
+
+
+class DisclaimerAckRequest(BaseModel):
+    # Only an explicit True counts as acknowledgement.
+    acknowledged: Literal[True]
+
+
 class ProfileUpdate(BaseModel):
     display_name: str = Field(min_length=1, max_length=128)
 

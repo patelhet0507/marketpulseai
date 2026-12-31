@@ -14,7 +14,7 @@ from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
-from app.core.middleware import SecurityMiddleware
+from app.core.middleware import SecurityMiddleware, RenderHostValidationMiddleware
 from app.core.rate_limit import make_rate_limit_middleware
 from app.db.session import SessionLocal, engine
 from app.workers.scheduler import start_scheduler, stop_scheduler
@@ -101,6 +101,14 @@ def create_app() -> FastAPI:
             "a calibration artifact is registered."
         ),
         lifespan=lifespan,
+    )
+
+    # Render host validation must be the outermost middleware so it runs first:
+    # if the Host header matches a Render project pattern, allow through;
+    # otherwise, pass through to TrustedHostMiddleware for normal validation.
+    app.add_middleware(
+        RenderHostValidationMiddleware,
+        trusted_host_list=settings.trusted_host_list,
     )
 
     # Registered first so subsequent middleware wrap it (outermost).

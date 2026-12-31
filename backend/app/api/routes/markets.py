@@ -9,7 +9,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 
 from app.api.deps import DbSession, PaginationDep, SettingsDep
-from app.connectors.prices import PRICE_PROVIDERS
+from app.connectors.prices import PRICE_PROVIDERS, get_price_provider
+from app.core.errors import ConnectorUnavailable
 from app.core.security import require_api_key
 from app.models.events import EventEntity, NewsEvent
 from app.models.market import Exchange, Instrument, MarketCalendar, PriceBar, PriceProviderRun
@@ -476,8 +477,8 @@ async def fetch_prices(
             price_provider = fallback
         else:
             if isinstance(exc, ConnectorUnavailable):
-                raise HTTPException(status_code=503, detail=str(exc)) from exc
-            raise HTTPException(status_code=502, detail=f"Price provider error: {exc}") from exc
+                raise ConnectorUnavailable(str(exc)) from exc
+            raise ConnectorError(f"Price provider error: {exc}") from exc
     bars = _price_bars(db, instrument.id, "1d", 1)
     return PriceFetchResult(
         instrument_id=instrument.id,

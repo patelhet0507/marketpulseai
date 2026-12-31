@@ -11,10 +11,10 @@ Security shape:
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, JSONType, TimestampMixin, UUIDPrimaryKeyMixin
@@ -195,3 +195,40 @@ class TelegramDelivery(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     scheduled_for: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     meta: Mapped[dict[str, Any]] = mapped_column("metadata", JSONType, default=dict)
+
+
+class TelegramDisclaimerDelivery(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """One SEBI disclaimer delivery row per (account, calendar day, version).
+
+    The unique constraint is the idempotency guard: ensure-phase inserts are
+    conflict-tolerant, so backend restarts, repeated scheduler runs and
+    concurrent scheduler instances can never create a second row (hence
+    never a second send) for the same user and day. ``delivery_date`` is the
+    calendar day in the recipient's timezone (Asia/Kolkata by default).
+    """
+
+    __tablename__ = "telegram_disclaimer_deliveries"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "delivery_date", "disclaimer_version",
+            name="uq_telegram_disclaimer_user_date",
+        ),
+        Index("ix_telegram_disclaimer_pending", "status", "scheduled_for"),
+        Index("ix_telegram_disclaimer_user_date", "user_id", "delivery_date"),
+    )
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    link_id: Mapped[str | None] = mapped_column(ForeignKey("telegram_links.id", ondelete="SET NULL"))
+    telegram_user_id: Mapped[str | None] = mapped_column(String(64))
+    chat_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    delivery_date: Mapped[date] = mapped_column(Date, nullable=False)
+    timezone: Mapped[str] = mapped_column(String(64), default="Asia/Kolkata", nullable=False)
+    disclaimer_version: Mapped[str] = mapped_column(String(16), default="1", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="pending", nullable=False)
+    # pending|sent|failed|suppressed|expired
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    provider_message_id: Mapped[str | None] = mapped_column(String(64))
+    scheduled_for: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

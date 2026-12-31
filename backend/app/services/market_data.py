@@ -75,7 +75,16 @@ def provider_symbol_for(instrument: Instrument, exchange_code: str, provider_key
         return angelone_symbol_for(instrument, exchange_code)
     if provider_key == "yahoo":
         return yahoo_symbol_for(instrument, exchange_code)
-    return None
+    # Generic/custom providers: explicit per-provider mapping wins; otherwise
+    # address the instrument by its ticker (the common convention).
+    symbols = instrument.provider_symbols or {}
+    explicit = symbols.get(provider_key)
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    if isinstance(explicit, dict) and explicit.get("symbol"):
+        return str(explicit["symbol"])
+    ticker = (instrument.ticker or "").strip()
+    return ticker or None
 
 
 class PriceIngestionService:

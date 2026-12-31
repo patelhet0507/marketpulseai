@@ -1,11 +1,12 @@
 import { Navigate, Outlet, useLocation } from "react-router-dom";
+import { DisclaimerModal } from "@/components/auth/disclaimer-modal";
 import ForbiddenPage from "@/pages/forbidden-page";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/lib/auth";
 
 /** Frontend gate for UX only; the FastAPI backend enforces all permissions. */
 export function ProtectedRoute({ permission }: { permission?: string }) {
-  const { config, user, loading, sessionExpired, hasPermission } = useAuth();
+  const { config, user, loading, sessionExpired, disclaimerPending, hasPermission } = useAuth();
   const location = useLocation();
 
   if (loading) {
@@ -17,6 +18,12 @@ export function ProtectedRoute({ permission }: { permission?: string }) {
   }
   if (!user && (config?.auth_required || sessionExpired)) {
     return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+  }
+  // Mandatory SEBI disclaimer: blocks every dashboard route until the user
+  // acknowledges for this login session. The backend persists the
+  // acknowledgement per login family (see /auth/disclaimer/*).
+  if (disclaimerPending) {
+    return <DisclaimerModal />;
   }
   if (permission && !hasPermission(permission)) {
     return <ForbiddenPage requiredPermission={permission} />;

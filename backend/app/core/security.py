@@ -88,6 +88,7 @@ class AuthContext:
 # subdomains like marketpulseai-gamma.vercel.app) are trusted origins even
 # when CORS_ORIGINS on the host only lists the production domain.
 VERCEL_PROJECT_ORIGIN = re.compile(r"^marketpulseai[\w-]*\.vercel\.app$")
+RENDER_PROJECT_ORIGIN = re.compile(r"^[a-z][a-z0-9-]*\.onrender\.com$")
 
 
 def _cors_origin_allowed(origin: str, settings: Settings) -> bool:
@@ -96,6 +97,8 @@ def _cors_origin_allowed(origin: str, settings: Settings) -> bool:
     if not host:
         return False
     if parsed.scheme == "https" and VERCEL_PROJECT_ORIGIN.match(host):
+        return True
+    if parsed.scheme == "https" and RENDER_PROJECT_ORIGIN.match(host):
         return True
     trusted = {h.lower() for h in settings.trusted_host_list}
     if host in trusted:

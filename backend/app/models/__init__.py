@@ -27,6 +27,7 @@ from app.models.sources import IngestionJob, Source, SourceRun
 from app.models.telegram import (
     TelegramBotConfig,
     TelegramDelivery,
+    TelegramDisclaimerDelivery,
     TelegramGroupDelivery,
     TelegramIdentity,
     TelegramLink,
@@ -38,6 +39,7 @@ from app.models.telegram import (
 from app.models.user import (
     ApiToken,
     AuditLog,
+    DisclaimerAcknowledgement,
     Notification,
     ProviderCredential,
     ReviewAction,
@@ -66,6 +68,8 @@ __all__ = [
     "TelegramVerification",
     "TelegramMembership",
     "TelegramGroupDelivery",
+    "TelegramDisclaimerDelivery",
+    "DisclaimerAcknowledgement",
     "ProviderCredential",
     "RawDocument",
     "NewsEvent",

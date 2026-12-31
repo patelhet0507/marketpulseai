@@ -79,7 +79,7 @@ const KEY_TYPE_INFO: Record<KeyType, KeyTypeInfo> = {
                  "Stored server-side, never exposed in responses. " +
                  "Each account has isolated credentials; other users cannot see or overwrite them.",
     placeholder: "Enter provider API key",
-    hint: "Paste the key obtained from the provider's developer portal. "
+    hint: "Paste the key obtained from the provider's developer portal. " +
           "Supported: finnhub, gemini, alpha_vantage, twelve_data, polygon, openai, anthropic, groq, cohere.",
   },
   [KeyType.PERSONAL]: {
@@ -187,7 +187,21 @@ export default function SettingsPage() {
                   onChange={(event) => setApiKey(event.target.value)}
                   placeholder={keyInfo.placeholder}
                 />
-                <Button onClick={saveKey}><Save className="h-3.5 w-3.5" /> Save</Button>\n                <Button\n                  variant="ghost"\n                  size="sm"\n                  onClick={() => handleKeyTypeChange(KeyType.PROVIDER)}\n                  title="Switch to Provider API Key">\n                  <ShieldCheck className="h-3.5 w-3.5" />\n                </Button>\n                <Button\n                  variant="ghost"\n                  size="sm"\n                  onClick={() => handleKeyTypeChange(KeyType.PERSONAL)}\n                  title="Switch to Personal API Key">\n                  <KeyRound className="h-3.5 w-3.5" />\n                </Button>\n                <Button
+                <Button onClick={saveKey}><Save className="h-3.5 w-3.5" /> Save</Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => handleKeyTypeChange(KeyType.PROVIDER)}
+                  title="Switch to Provider API Key">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => handleKeyTypeChange(KeyType.PERSONAL)}
+                  title="Switch to Personal API Key">
+                  <KeyRound className="h-3.5 w-3.5" />
+                </Button>
                 <Button
                   variant="ghost"
                   size="icon"

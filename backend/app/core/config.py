@@ -245,6 +245,11 @@ class Settings(BaseSettings):
     telegram_normal_batch_delay_minutes: int = 15
     telegram_max_send_attempts: int = 3
     telegram_digest_time: str = "08:00"
+    # Daily SEBI disclaimer: sent once per recipient calendar day at this
+    # local time (per-user preference timezone, Asia/Kolkata by default).
+    telegram_disclaimer_time: str = "08:00"
+    telegram_disclaimer_timezone: str = "Asia/Kolkata"
+    telegram_disclaimer_interval_minutes: int = 15
 
     # Behaviour
     demo_mode: bool = False

@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.db.base import Base, JSONType, TimestampMixin, UUIDPrimaryKeyMixin
+from app.db.base import Base, JSONType, TimestampMixin, UUIDPrimaryKeyMixin, utcnow
 
 BOOTSTRAP_OWNER_ID = "00000000-0000-4000-8000-000000000001"
 
@@ -204,6 +204,31 @@ class AuditLog(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     ip_address: Mapped[str | None] = mapped_column(String(64))
     outcome: Mapped[str] = mapped_column(String(16), default="SUCCESS")  # SUCCESS|FAILURE|DENIED
     correlation_id: Mapped[str | None] = mapped_column(String(64))
+
+
+class DisclaimerAcknowledgement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """One SEBI disclaimer acknowledgement per login session family.
+
+    Keyed by the refresh-token *family* (stable across access-token refresh
+    rotations, new on every fresh login), so a user acknowledges exactly once
+    per login: never re-prompted mid-session, always re-prompted on the next
+    login. Rows are per-user; account isolation is structural.
+    """
+
+    __tablename__ = "disclaimer_acknowledgements"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "family_id", "disclaimer_version",
+            name="uq_disclaimer_ack_user_family_version",
+        ),
+        Index("ix_disclaimer_ack_user_family", "user_id", "family_id"),
+    )
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    family_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    session_id: Mapped[str | None] = mapped_column(String(36))
+    disclaimer_version: Mapped[str] = mapped_column(String(16), nullable=False, default="1")
+    acknowledged_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class ApiToken(UUIDPrimaryKeyMixin, TimestampMixin, Base):

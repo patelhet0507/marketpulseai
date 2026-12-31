@@ -9,6 +9,7 @@ Jobs:
 - telegram_dispatch (per-user Telegram deliveries via platform bot or personal bot)
 - telegram_market_scan (Indian market price/quality scans)
 - telegram_briefings (daily/weekly digests)
+- telegram_daily_disclaimer (once-per-day SEBI disclaimer per eligible subscriber)
 - telegram_poll (local-dev polling mode only; NOT scheduled in webhook mode)
 
 Duplicate protection uses a single-row DB lease, so two scheduler processes
@@ -206,6 +207,32 @@ async def telegram_briefings_job(settings: Settings) -> dict:
         return run_briefings(db, settings)
 
 
+async def telegram_daily_disclaimer_job(settings: Settings) -> dict:
+    from app.services.telegram import get_bot_client_for_user
+
+    with SafeSession(settings) as db:
+        if not settings.telegram_configured:
+            try:
+                from sqlalchemy import func
+
+                from app.models.telegram import TelegramBotConfig
+
+                has_personal = db.scalar(
+                    select(func.count()).select_from(TelegramBotConfig).where(TelegramBotConfig.status == "active")
+                )
+            except Exception:
+                db.rollback()
+                has_personal = 0
+            if not has_personal:
+                return {"skipped": True, "reason": "no telegram bot configured for any account"}
+        from app.services.telegram_disclaimer import run_daily_disclaimer
+
+        def _client_for_user(user_id: str):
+            return get_bot_client_for_user(db, settings, user_id)
+
+        return await run_daily_disclaimer(db, settings, _client_for_user)
+
+
 _poll_offset: int | None = None
 
 
@@ -333,6 +360,7 @@ JOB_HANDLERS: dict[str, Any] = {
     "telegram_dispatch": telegram_dispatch_job,
     "telegram_market_scan": telegram_market_scan_job,
     "telegram_briefings": telegram_briefings_job,
+    "telegram_daily_disclaimer": telegram_daily_disclaimer_job,
     "telegram_poll": telegram_poll_job,
 }
 
@@ -347,6 +375,7 @@ JOB_INTERVALS: dict[str, tuple[str, int]] = {
     "telegram_dispatch": ("seconds", 30),
     "telegram_market_scan": ("minutes", 15),
     "telegram_briefings": ("minutes", 15),
+    "telegram_daily_disclaimer": ("minutes", 15),
     "telegram_poll": ("seconds", 30),
 }
 
@@ -482,6 +511,9 @@ def start_scheduler(settings: Settings):
             # previous deploy still holding the lease during rollout): every
             # wrapped job revalidates the lease before running, and the
             # heartbeat job takes over atomically once the lease expires.
+            # Returning without starting APScheduler here would defeat that
+            # takeover (no heartbeat would ever run), so start anyway and let
+            # the per-job lease guard fail closed until ownership is ours.
             logger.warning(
                 "Scheduler lease held by another host at startup; starting anyway "
                 "(jobs self-guard, heartbeat will take over after expiry)"
@@ -518,6 +550,8 @@ def start_scheduler(settings: Settings):
             interval = settings.telegram_dispatch_interval_seconds
         elif name == "telegram_market_scan":
             interval = settings.telegram_market_scan_interval_minutes
+        elif name == "telegram_daily_disclaimer":
+            interval = settings.telegram_disclaimer_interval_minutes
         elif name == "telegram_poll":
             interval = settings.telegram_poll_interval_seconds
         scheduler.add_job(
@@ -571,6 +605,8 @@ def get_scheduler_status(db: Any, settings: Settings) -> dict[str, Any]:
             interval = settings.telegram_dispatch_interval_seconds
         elif name == "telegram_market_scan":
             interval = settings.telegram_market_scan_interval_minutes
+        elif name == "telegram_daily_disclaimer":
+            interval = settings.telegram_disclaimer_interval_minutes
         elif name == "telegram_poll":
             interval = settings.telegram_poll_interval_seconds
         stats = _job_stats.get(name, {})

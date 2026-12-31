@@ -50,6 +50,7 @@ class FakeBot:
     def __init__(self, *, fail_first: bool = False):
         self.sent: list[tuple[str, str]] = []
         self.invites: list[dict] = []
+        self.revoked_invites: list[tuple[str, str]] = []
         self.approved: list[tuple[str, str]] = []
         self.declined: list[tuple[str, str]] = []
         self.fail_first = fail_first
@@ -72,6 +73,10 @@ class FakeBot:
 
     async def decline_chat_join_request(self, chat_id, user_id):
         self.declined.append((str(chat_id), str(user_id)))
+        return True
+
+    async def revoke_chat_invite_link(self, chat_id, invite_link):
+        self.revoked_invites.append((str(chat_id), invite_link))
         return True
 
     async def ban_chat_member(self, chat_id, user_id):
@@ -150,9 +155,22 @@ def test_verification_valid_reused_expired_and_bound(seeded_db):
     assert get_identity_for_user(db, other.id) is None
 
 
-def test_start_code_verifies_and_creates_invite(seeded_db):
+def _patch_invite_email(monkeypatch):
+    """Secure design: the invite link goes only to the account email, never chat."""
+    sent_emails: list[dict] = []
+
+    def _send(settings, *, to, invite_link, expires_minutes=10):
+        sent_emails.append({"to": to, "invite_link": invite_link, "expires_minutes": expires_minutes})
+        return True
+
+    monkeypatch.setattr("app.services.email.send_group_invite_email", _send)
+    return sent_emails
+
+
+def test_start_code_verifies_and_creates_invite(seeded_db, monkeypatch):
     db = seeded_db
     settings = tg_settings()
+    emails = _patch_invite_email(monkeypatch)
     user = _make_user(db, "joiner@example.com")
     code, _ = create_verification_code(db, user.id, settings)
     db.commit()
@@ -162,14 +180,19 @@ def test_start_code_verifies_and_creates_invite(seeded_db):
     identity = get_identity_for_user(db, user.id)
     assert identity is not None and identity.telegram_user_id == "777001"
     assert fake.invites and fake.invites[0]["creates_join_request"] is True
-    assert any("Verified" in text and "t.me/+test-invite-abc" in text for _chat, text in fake.sent)
+    # Link delivered by email only; the chat reply confirms without leaking it.
+    assert emails and emails[0]["invite_link"] == "https://t.me/+test-invite-abc"
+    assert any("Verified" in text and "sent to your registered email" in text for _chat, text in fake.sent)
+    assert not any("t.me/+test-invite-abc" in text for _chat, text in fake.sent)
     membership = db.scalar(__import__("sqlalchemy").select(TelegramMembership).where(TelegramMembership.user_id == user.id))
     assert membership is not None and membership.status == "invited"
+    assert membership.invite_link == "https://t.me/+test-invite-abc"
 
 
-def test_join_request_approved_only_for_verified_active(seeded_db):
+def test_join_request_approved_only_for_verified_active(seeded_db, monkeypatch):
     db = seeded_db
     settings = tg_settings()
+    _patch_invite_email(monkeypatch)
     user = _make_user(db, "member@example.com")
     code, _ = create_verification_code(db, user.id, settings)
     db.commit()
