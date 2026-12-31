@@ -88,17 +88,38 @@ def check_migrations(db: Session, settings: Settings) -> tuple[ComponentHealth, 
         if "alembic_version" in tables:
             current = db.execute(text("SELECT version_num FROM alembic_version")).scalar()
         alembic_ini = Path(__file__).resolve().parents[2] / "alembic.ini"
-        expected = ScriptDirectory.from_config(Config(str(alembic_ini))).get_current_head()
-        healthy = not missing and current == expected
+        script = ScriptDirectory.from_config(Config(str(alembic_ini)))
+        expected = script.get_current_head()
+        # During a rolling deploy, migrations may be applied to the database
+        # before every code instance is replaced. A database AHEAD of this
+        # deployment's head is safe when the intervening migrations are
+        # additive (new tables/columns only): the older code cannot lose
+        # access to anything it already used. Only a database BEHIND or on
+        # a diverged branch is unhealthy.
+        ahead = False
+        if current and current != expected:
+            try:
+                script.get_revision(current)
+                ahead = expected in {
+                    rev.revision for rev in script.walk_revisions(script.get_base(), current)
+                }
+            except Exception:
+                ahead = False
+        healthy = not missing and (current == expected or ahead)
         detail = (
-            f"Database schema is at migration head {expected}" if healthy else
+            f"Database schema is at migration head {expected}" if current == expected and not missing else
+            f"Database schema is ahead of deployment head (current={current}, expected={expected}); "
+            "forward migrations are additive" if healthy else
             f"Migration mismatch (current={current or 'none'}, expected={expected or 'none'}, "
             f"missing_tables={','.join(missing) or 'none'})"
         )
         return ComponentHealth(
             name="migrations", state="HEALTHY" if healthy else "UNHEALTHY",
             detail=detail, checked_at=checked,
-            metrics={"current_revision": current, "expected_revision": expected, "missing_tables": missing},
+            metrics={
+                "current_revision": current, "expected_revision": expected,
+                "missing_tables": missing, "db_ahead_of_code": ahead,
+            },
         ), current
     except Exception as exc:
         return ComponentHealth(

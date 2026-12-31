@@ -2,10 +2,19 @@
 
 ## Backend (Render)
 - Root: `backend`
+- Runtime: Python 3.12 (`PYTHON_VERSION=3.12.7`)
 - Build: `pip install -r requirements.txt`
 - Start: `alembic upgrade head && python -m app.cli seed && uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1`
-- Health check: `/api/health/live` or `/api/health/ready`
-- Set all required env vars (secrets in Render env, not in git).
+- Health check: set Render **Health Check Path** to `/api/health/live` (liveness never 503s
+  during rolling deploys). `/api/health/ready` additionally verifies DB + Alembic head and is
+  intended for internal readiness/UptimeRobot checks; it tolerates a DB that is ahead of the
+  deployed code during additive forward migrations.
+- Set all required env vars (secrets in Render env, not in git). `SEC_USER_AGENT` must use a
+  real contact domain (not `example.com`/`your-domain.example`) or production startup fails
+  environment validation.
+- After pushing a migration, verify `GET /api/health/ready` returns `200` with the new head;
+  if it reports a migration mismatch, run `alembic upgrade head` against the production DB
+  and redeploy the backend so code and schema share the same head.
 
 ## Frontend (Vercel)
 - Root: `frontend`

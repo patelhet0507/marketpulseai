@@ -170,6 +170,39 @@ def test_health_endpoints_and_readiness(client, db):
     assert check_database_connection()[0] is True
 
 
+def test_readiness_tolerates_additive_migrations_ahead_of_deployed_code(client, db, monkeypatch):
+    """Rolling deploy: DB at a7c3e9d24f51 while code still expects e9f8a0b1c2d3.
+
+    The forward migration is additive (two new tables), so the older code
+    remains fully functional; readiness must not flap 503 during the rollout.
+    """
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import text
+
+    db.execute(text("DROP TABLE IF EXISTS alembic_version"))
+    db.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)"))
+    db.execute(text("INSERT INTO alembic_version (version_num) VALUES ('a7c3e9d24f51')"))
+    db.commit()
+
+    from app.services.health import Config
+    from pathlib import Path
+
+    alembic_ini = Path(__file__).resolve().parents[1] / "alembic.ini"
+    real_script = ScriptDirectory.from_config(Config(str(alembic_ini)))
+
+    class _OlderCodeScript:
+        def get_current_head(self):
+            return "e9f8a0b1c2d3"
+
+        def __getattr__(self, name):
+            return getattr(real_script, name)
+
+    monkeypatch.setattr("app.services.health.ScriptDirectory.from_config", lambda _cfg: _OlderCodeScript())
+    resp = client.get("/api/health/ready")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["revision"] == "a7c3e9d24f51"
+
+
 def test_json_log_formatter_includes_correlation_without_secrets():
     from app.services.audit import correlation_var
 
