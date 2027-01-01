@@ -111,14 +111,38 @@ def _verify_cookie_csrf(request: Request, session_id: str, settings: Settings) -
         return
     provided = request.headers.get("x-csrf-token")
     csrf_cookie = request.cookies.get(CSRF_COOKIE)
-    if not verify_csrf_token(session_id, provided, settings) or not csrf_cookie or not constant_time_equal(provided or "", csrf_cookie):
+    if not provided:
         audit_request(
             request.state.db if hasattr(request.state, "db") else None,
             request, actor="anonymous", action="auth.csrf", outcome="FAILURE",
-            entity_type="request", detail={"method": request.method},
+            entity_type="request", detail={"method": request.method, "reason": "missing_csrf_header"},
             trust_proxy=settings.trust_proxy_headers,
         )
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="CSRF validation failed")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="CSRF token missing")
+    if not verify_csrf_token(session_id, provided, settings):
+        audit_request(
+            request.state.db if hasattr(request.state, "db") else None,
+            request, actor="anonymous", action="auth.csrf", outcome="FAILURE",
+            entity_type="request", detail={"method": request.method, "reason": "csrf_token_mismatch"},
+            trust_proxy=settings.trust_proxy_headers,
+        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="CSRF token invalid")
+    if not csrf_cookie:
+        audit_request(
+            request.state.db if hasattr(request.state, "db") else None,
+            request, actor="anonymous", action="auth.csrf", outcome="FAILURE",
+            entity_type="request", detail={"method": request.method, "reason": "csrf_cookie_missing"},
+            trust_proxy=settings.trust_proxy_headers,
+        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="CSRF cookie missing")
+    if not constant_time_equal(provided, csrf_cookie):
+        audit_request(
+            request.state.db if hasattr(request.state, "db") else None,
+            request, actor="anonymous", action="auth.csrf", outcome="FAILURE",
+            entity_type="request", detail={"method": request.method, "reason": "csrf_cookie_mismatch"},
+            trust_proxy=settings.trust_proxy_headers,
+        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="CSRF token mismatch")
 
     origin = request.headers.get("origin")
     if origin and not _cors_origin_allowed(origin, settings):
