@@ -325,3 +325,89 @@ def test_selected_universe_requires_ids(signals_client):
     user = _register(client, "signals-sel@example.com")
     resp = client.post("/api/signals/feed", json={"universe": "selected"}, headers=user["headers"])
     assert resp.status_code == 400
+
+
+def test_feed_missing_authentication(signals_client, seeded_db):
+    """No auth headers at all → 401 in auth-required environments."""
+    client, _ = signals_client
+    resp = client.post("/api/signals/feed", json={
+        "exchange": "NSE", "universe": "all", "scan_limit": 5, "limit": 5,
+    })
+    assert resp.status_code == 401, resp.text
+
+
+def test_feed_expired_session(signals_client, seeded_db):
+    """Expired/invalid JWT → 401."""
+    client, _ = signals_client
+    resp = client.post("/api/signals/feed", json={
+        "exchange": "NSE", "universe": "all", "scan_limit": 5, "limit": 5,
+    }, headers={"Authorization": "Bearer expired.invalid.token"})
+    assert resp.status_code == 401, resp.text
+
+
+def test_feed_invalid_csrf_token(signals_client, seeded_db):
+    """Cookie auth with missing CSRF token → 403.
+
+    The frontend sends X-CSRF-Token derived from the mp_csrf cookie.
+    Cookie-authenticated POST requests without that header are rejected
+    with 403 CSRF validation failed.
+    """
+    client, _ = signals_client
+    # Register + login to establish a session (TestClient stores cookies)
+    _register(client, "signals-csrf@example.com")
+    login = client.post("/api/auth/login", json={
+        "email": "signals-csrf@example.com", "password": PASSWORD,
+    })
+    assert login.status_code == 200, login.text
+    # POST with NO X-CSRF-Token header (cookies sent by TestClient, but no CSRF header)
+    resp = client.post("/api/signals/feed", json={
+        "exchange": "NSE", "universe": "all", "scan_limit": 5, "limit": 5,
+    })  # No Authorization header, no X-CSRF-Token header
+    assert resp.status_code == 403, resp.text
+    body = resp.json()
+    assert "csrf" in body.get("detail", "").lower() or body.get("error", {}).get("code") == "FORBIDDEN"
+
+
+def test_feed_limited_api_key_can_access_feed(signals_client, seeded_db):
+    """Personal API key with limited scope ("read" only) CAN access feed POST.
+
+    After the fix, /signals/* POST endpoints no longer require
+    watchlists:manage (a write permission) for a read-only operation.
+    Any authenticated principal can access the feed. This is the fix for
+    the production 403: a personal API key scoped to ["read"] no longer
+    gets 403 on POST /api/signals/feed.
+    """
+    client, _ = signals_client
+    user = _register(client, "signals-limited@example.com")
+
+    # Create a personal API key with only "read" scope
+    key_resp = client.post("/api/auth/api-keys", json={
+        "name": "limited-key",
+        "scopes": ["read"],
+        "expires_in_days": 90,
+    }, headers=user["headers"])
+    assert key_resp.status_code == 201, key_resp.text
+    key_data = key_resp.json()
+    api_key = key_data["token"]
+
+    # Use the limited key to access feed → 200 (fix: no longer requires watchlists:manage)
+    resp = client.post("/api/signals/feed", json={
+        "exchange": "NSE", "universe": "all", "scan_limit": 5, "limit": 5,
+    }, headers={"X-API-Key": api_key})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert "items" in body
+    assert "disclaimer" in body
+
+
+def test_feed_authenticated_user_succeeds(signals_client, seeded_db):
+    """Valid authenticated request → 200 (regression guard for the fix)."""
+    client, _ = signals_client
+    user = _register(client, "signals-ok@example.com")
+    resp = client.post("/api/signals/feed", json={
+        "exchange": "NSE", "universe": "all", "scan_limit": 5, "limit": 5,
+    }, headers=user["headers"])
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert "items" in body
+    assert "disclaimer" in body

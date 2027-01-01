@@ -228,8 +228,10 @@ def route_required_permission(method: str, path: str) -> Permission | None:
     if path.startswith("/signals/constituents/import"):
         return Permission.SETTINGS_MANAGE
     if path.startswith("/signals"):
-        # Feed/overview are POST/GET reads; every role includes watchlists:manage.
-        return Permission.WATCHLISTS_MANAGE
+        # Feed/overview are read-only market-data endpoints; no write
+        # permission required beyond authentication (enforced by
+        # require_api_key at the router level).
+        return None
     if path.startswith("/notifications"):
         return Permission.NOTIFICATIONS_MANAGE
     if path.startswith("/sources") or path.startswith("/ingestion"):
