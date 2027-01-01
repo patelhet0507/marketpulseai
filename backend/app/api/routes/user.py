@@ -38,6 +38,7 @@ from app.schemas.user import (
     WatchlistCreate,
     WatchlistItemCreate,
     WatchlistItemOut,
+    WatchlistItemUpdate,
     WatchlistOut,
     WatchlistUpdate,
 )
@@ -130,6 +131,7 @@ def _watchlist_out(db: DbSession, watchlist: Watchlist, settings) -> WatchlistOu
             watchlist_id=item.watchlist_id,
             instrument_id=item.instrument_id,
             note=item.note,
+            pinned=item.pinned,
             ticker=instrument.ticker if instrument else None,
             company_name=instrument.name if instrument else None,
             exchange=exchange_code,
@@ -150,6 +152,7 @@ def _watchlist_out(db: DbSession, watchlist: Watchlist, settings) -> WatchlistOu
         name=watchlist.name,
         description=watchlist.description,
         is_default=watchlist.is_default,
+        is_scalper=watchlist.is_scalper,
         items=item_outs,
         created_at=watchlist.created_at,
     )
@@ -246,7 +249,10 @@ def add_watchlist_item(
     )
     if existing is not None:
         raise HTTPException(status_code=409, detail="Instrument already in watchlist")
-    item = WatchlistItem(watchlist_id=watchlist_id, instrument_id=payload.instrument_id, note=payload.note)
+    item = WatchlistItem(
+        watchlist_id=watchlist_id, instrument_id=payload.instrument_id,
+        note=payload.note, pinned=payload.pinned,
+    )
     db.add(item)
     _audit(db, request, settings, ctx, "watchlist.item.add",
            entity_type="watchlist_item", entity_id=watchlist.id,
@@ -258,8 +264,36 @@ def add_watchlist_item(
         watchlist_id=item.watchlist_id,
         instrument_id=item.instrument_id,
         note=item.note,
+        pinned=item.pinned,
         ticker=instrument.ticker,
         company_name=instrument.name,
+    )
+
+
+@router.patch("/watchlists/{watchlist_id}/items/{item_id}", response_model=WatchlistItemOut)
+def update_watchlist_item(
+    watchlist_id: str, item_id: str, payload: WatchlistItemUpdate,
+    db: DbSession, ctx: AuthContext = Depends(require_api_key),
+):
+    require_permission(ctx, Permission.WATCHLISTS_MANAGE)
+    _owned_watchlist(db, watchlist_id, _owner(ctx))
+    item = db.get(WatchlistItem, item_id)
+    if item is None or item.watchlist_id != watchlist_id:
+        raise HTTPException(status_code=404, detail="Watchlist item not found")
+    changes = payload.model_dump(exclude_unset=True)
+    for key, value in changes.items():
+        setattr(item, key, value)
+    db.commit()
+    db.refresh(item)
+    instrument = db.get(Instrument, item.instrument_id)
+    return WatchlistItemOut(
+        id=item.id,
+        watchlist_id=item.watchlist_id,
+        instrument_id=item.instrument_id,
+        note=item.note,
+        pinned=item.pinned,
+        ticker=instrument.ticker if instrument else None,
+        company_name=instrument.name if instrument else None,
     )
 
 

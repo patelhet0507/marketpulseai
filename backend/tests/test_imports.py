@@ -117,7 +117,8 @@ def test_price_fetch_api_refuses_when_disabled(seeded_db, client):
     response = client.post(f"/api/instruments/{aapl.id}/prices/fetch")
     assert response.status_code == 503
     body = response.json()
-    assert body["error"] == "connector_unavailable"
+    assert body["error"]["code"] == "CONNECTOR_UNAVAILABLE"
+    assert body["success"] is False
     assert "ENABLE_YAHOO_PRICES" in body["detail"]
 
 

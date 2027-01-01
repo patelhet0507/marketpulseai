@@ -178,10 +178,9 @@ def market_coverage(db: DbSession, settings: SettingsDep):
         elif key == "yahoo":
             state = "OPT_IN_ENABLED_NOT_PROBED" if settings.enable_yahoo_prices else "DISABLED"
         elif key == "angelone":
-            configured = bool(settings.angelone_api_key and settings.angelone_client_code and settings.angelone_pin and settings.angelone_totp_secret)
             if not settings.angelone_enabled:
                 state = "DISABLED"
-            elif not configured:
+            elif not settings.angelone_configured:
                 state = "NOT_CONFIGURED"
             elif last_run and last_run.status in {"success", "no_new_data"}:
                 state = "HEALTHY_LAST_RUN"
@@ -429,16 +428,16 @@ def import_prices(
     )
 
 
-def _preferred_price_provider(settings: SettingsDep, exchange_code: str | None, requested: str | None) -> str:
-    if requested:
-        return requested
-    if (exchange_code or "").upper() in {"NSE", "BSE"}:
-        if settings.angelone_enabled and settings.angelone_api_key and settings.angelone_client_code and settings.angelone_pin and settings.angelone_totp_secret:
-            return "angelone"
-        if settings.enable_yahoo_prices:
-            return "yahoo"
-        return "india_exchange_prices"
-    return "yahoo"
+def _preferred_price_provider(
+    settings: SettingsDep,
+    exchange_code: str | None,
+    requested: str | None,
+    *,
+    ticker: str | None = None,
+) -> str:
+    from app.services.market_data import provider_key_for
+
+    return provider_key_for(settings, exchange_code, requested, ticker=ticker)
 
 
 @router.post("/instruments/{instrument_id}/prices/fetch", response_model=PriceFetchResult)
@@ -446,7 +445,7 @@ async def fetch_prices(
     instrument_id: str,
     db: DbSession,
     settings: SettingsDep,
-    days: int = Query(default=365, ge=30, le=3650),
+    days: int | None = Query(default=None, ge=30, le=3650, description="Optional explicit lookback days; default is incremental refresh"),
     provider: str | None = Query(default=None, description="Optional provider key; defaults to Angel One for NSE/BSE when configured"),
 ):
     """Fetch daily bars from the selected provider (Angel One primary for Indian market)."""
@@ -455,25 +454,19 @@ async def fetch_prices(
         raise HTTPException(status_code=404, detail="Instrument not found")
     exchange = db.get(Exchange, instrument.exchange_id) if instrument.exchange_id else None
     ex_code = exchange.code if exchange else None
-    provider_key = _preferred_price_provider(settings, ex_code, provider)
+    provider_key = _preferred_price_provider(settings, ex_code, provider, ticker=instrument.ticker)
     price_provider = get_price_provider(provider_key)
     service = PriceIngestionService(db, settings, provider=price_provider)
+    end = datetime.now(timezone.utc)
+    start = end - timedelta(days=days) if days is not None else None
     try:
-        stored = await service.fetch_and_store(
-            instrument,
-            start=datetime.now(timezone.utc) - timedelta(days=days),
-            end=datetime.now(timezone.utc),
-        )
+        stored = await service.fetch_and_store(instrument, start=start, end=end)
     except (ConnectorUnavailable, Exception) as exc:
         # Fallback for Indian market when Angel One fails and no explicit provider was requested.
         if provider is None and provider_key == "angelone" and (ex_code or "").upper() in {"NSE", "BSE"} and settings.enable_yahoo_prices:
             fallback = get_price_provider("yahoo")
             service = PriceIngestionService(db, settings, provider=fallback)
-            stored = await service.fetch_and_store(
-                instrument,
-                start=datetime.now(timezone.utc) - timedelta(days=days),
-                end=datetime.now(timezone.utc),
-            )
+            stored = await service.fetch_and_store(instrument, start=start, end=end)
             price_provider = fallback
         else:
             if isinstance(exc, ConnectorUnavailable):

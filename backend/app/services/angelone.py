@@ -67,6 +67,8 @@ MAX_CANDLE_DAYS = {
 EXCHANGE_TYPE = {"NSE": 1, "NFO": 2, "BSE": 3, "BFO": 4, "MCX": 5}
 MODE_MAP = {"LTP": 1, "QUOTE": 2, "SNAP_QUOTE": 3, "FULL": 3}
 MODE_NAME = {1: "LTP", 2: "QUOTE", 3: "SNAP_QUOTE"}
+MAX_WS_SUBSCRIPTIONS = 1000  # SmartAPI per-Client-ID subscription quota
+MAX_WS_CONNECTIONS = 3       # SmartAPI concurrent WebSocket connections per Client ID
 
 
 class AngelOneError(RuntimeError):
@@ -164,10 +166,23 @@ class AngelOneClient:
     async def _post(self, path: str, payload: dict[str, Any], *, auth: bool = True) -> dict[str, Any]:
         session = await self.ensure_session() if auth else None
         url = ROOT_URL + path
+        max_attempts = 3  # bounded backoff on transient throttling / 5xx only
         async with httpx.AsyncClient(timeout=self.settings.http_timeout_seconds) as client:
-            resp = await client.post(url, json=payload, headers=self._headers(session))
+            for attempt in range(max_attempts):
+                resp = await client.post(url, json=payload, headers=self._headers(session))
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt + 1 < max_attempts:
+                    delay = min(0.5 * (2 ** attempt), 2.0)
+                    logger.warning(
+                        "angelone.http.retry path=%s status=%s attempt=%s delay=%.2fs",
+                        path, resp.status_code, attempt + 1, delay,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                break
         if resp.status_code == 429:
             raise AngelOneRateLimitError("Angel One rate limit reached")
+        if resp.status_code >= 500:
+            raise AngelOneError(f"Angel One upstream error ({resp.status_code})")
         try:
             data = resp.json()
         except Exception:
@@ -197,7 +212,7 @@ class AngelOneClient:
         try:
             data = await self._post("/rest/auth/angelbroking/user/v1/loginByPassword", payload, auth=False)
         except Exception as exc:
-            self.last_auth_error = sanitize_log_text(exc)[:300]
+            self.last_auth_error = str(sanitize_log_text(exc))[:300]
             raise
         d = data.get("data") or {}
         jwt_token = d.get("jwtToken")
@@ -283,14 +298,15 @@ class AngelOneClient:
             })
         return out
 
-    async def get_quote(self, *, exchange: str, symboltoken: str, tradingsymbol: str, mode: str = "FULL") -> dict[str, Any]:
-        payload = {
-            "mode": mode,
-            "exchangeTokens": {exchange: [str(symboltoken)]},
-        }
+    async def get_quote(
+        self, *, exchange: str, symboltoken: str, tradingsymbol: str,
+        mode: str = "FULL", symboltokens: list[str] | None = None,
+    ) -> dict[str, Any]:
+        tokens = [str(t) for t in (symboltokens if symboltokens is not None else [symboltoken]) if str(t)]
+        payload = {"mode": mode, "exchangeTokens": {exchange: tokens[:50]}}
         data = await self._post("/rest/secure/angelbroking/market/v1/quote", payload, auth=True)
         fetched = ((data.get("data") or {}).get("fetched") or [])
-        return fetched[0] if fetched else {}
+        return {"data": {"fetched": fetched}} if symboltokens is not None else (fetched[0] if fetched else {})
 
     async def get_ltp(self, *, exchange: str, tradingsymbol: str, symboltoken: str) -> dict[str, Any]:
         payload = {"exchange": exchange, "tradingsymbol": tradingsymbol, "symboltoken": str(symboltoken)}
@@ -342,7 +358,10 @@ def _parse_candle_ts(value: Any) -> datetime | None:
 
 
 def normalize_interval(interval: str) -> str:
-    key = (interval or "1d").strip().lower()
+    key = (interval or "1d").strip()
+    if key.upper() in MAX_CANDLE_DAYS:  # already a SmartAPI interval name (idempotent)
+        return key.upper()
+    key = key.lower()
     mapped = INTERVAL_MAP.get(key)
     if not mapped:
         raise AngelOneError(f"Unsupported Angel One interval: {interval}")
@@ -413,16 +432,54 @@ class AngelOneInstrumentMaster:
         logger.info("angelone.instrument_master.loaded count=%s", len(by_token))
         return len(by_token)
 
+    def search(self, *, query: str, exchange: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+        """Search cached equity rows from the public scrip master (no auth needed)."""
+        needle = query.strip().upper()
+        if not needle or self.count() == 0:
+            return []
+        ex_filter = exchange.upper() if exchange else None
+        out: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for (exch, symbol), item in self._by_exchange_symbol.items():
+            if ex_filter and exch != ex_filter:
+                continue
+            if exch not in {"NSE", "BSE"}:
+                continue
+            if needle not in symbol and needle not in item.name.upper():
+                continue
+            if item.instrumenttype and item.instrumenttype.upper() not in {"", "EQ"}:
+                continue
+            key = (exch, item.name or symbol)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({
+                "exchange": exch, "symbol": item.symbol, "name": item.name,
+                "token": item.token, "ticker": symbol.split("-")[0],
+            })
+            if len(out) >= limit:
+                break
+        return out
+
     def resolve(self, *, exchange: str, ticker: str, provider_symbols: dict[str, Any] | None = None) -> InstrumentToken | None:
         provider_symbols = provider_symbols or {}
-        # explicit mapping wins
-        explicit = provider_symbols.get("angelone_token") or provider_symbols.get("angelone", {}).get("token") if isinstance(provider_symbols.get("angelone"), dict) else None
-        explicit_symbol = provider_symbols.get("angelone_symbol") or (provider_symbols.get("angelone", {}).get("symbol") if isinstance(provider_symbols.get("angelone"), dict) else None)
+        angelone_cfg = provider_symbols.get("angelone") if isinstance(provider_symbols.get("angelone"), dict) else {}
+        # explicit mapping wins (both flat provider_symbols.angelone_token and
+        # nested provider_symbols.angelone.token are supported)
+        explicit = provider_symbols.get("angelone_token") or angelone_cfg.get("token")
+        explicit_symbol = (
+            provider_symbols.get("angelone_symbol")
+            or angelone_cfg.get("symbol")
+            or provider_symbols.get("angelone_tradingsymbol")
+        )
         exch = exchange.upper()
         if explicit:
             found = self._by_token.get((exch, str(explicit)))
             if found:
                 return found
+            # Stale explicit token: never silently send an unknown token to
+            # SmartAPI; fall back to symbol resolution from the current master.
+            logger.warning("angelone.resolve.stale_explicit_token exchange=%s ticker=%s", exch, ticker)
         sym = str(explicit_symbol or ticker).upper().strip()
         # NSE equities in Angel master commonly look like "RELIANCE-EQ"
         candidates = [sym]
@@ -533,15 +590,36 @@ class AngelOneStreamManager:
         return list(self._latest.values())
 
     async def subscribe(self, *, mode: int, exchange_type: int, tokens: list[str]) -> None:
-        self._subscriptions.setdefault(mode, {}).setdefault(exchange_type, set()).update(str(t) for t in tokens)
-        if self._ws is not None:
-            await self._send_subscribe(mode, exchange_type, tokens)
+        if mode not in MODE_NAME:
+            raise AngelOneError(f"Unsupported Angel One WS mode: {mode}")
+        if exchange_type not in set(EXCHANGE_TYPE.values()):
+            raise AngelOneError(f"Unsupported Angel One WS exchange type: {exchange_type}")
+        bucket = self._subscriptions.setdefault(mode, {}).setdefault(exchange_type, set())
+        total = sum(len(ex_tokens) for exmap in self._subscriptions.values() for ex_tokens in exmap.values())
+        new_tokens: list[str] = []
+        for raw in tokens:
+            token = str(raw).strip()
+            if not token or token in bucket:
+                continue
+            if total + len(new_tokens) >= MAX_WS_SUBSCRIPTIONS:
+                logger.warning("angelone.ws.subscription_quota_reached limit=%s", MAX_WS_SUBSCRIPTIONS)
+                break
+            bucket.add(token)
+            new_tokens.append(token)
+        if new_tokens and self._ws is not None:
+            await self._send_subscribe(mode, exchange_type, new_tokens)
 
     async def _send_subscribe(self, mode: int, exchange_type: int, tokens: list[str]) -> None:
         payload = {"correlationID": "mpulse0001", "action": 1, "params": {"mode": mode, "tokenList": [{"exchangeType": exchange_type, "tokens": [str(t) for t in tokens]}]}}
         await self._ws.send(json.dumps(payload))
 
     async def start(self) -> None:
+        if not self.settings.angelone_stream_enabled or not self.client.configured:
+            logger.info(
+                "angelone.ws.start_skipped enabled=%s configured=%s",
+                self.settings.angelone_stream_enabled, self.client.configured,
+            )
+            return
         if self._task and not self._task.done():
             return
         self._stop.clear()
@@ -571,12 +649,24 @@ class AngelOneStreamManager:
                 break
             except Exception as exc:
                 self.connected = False
-                self.last_error = sanitize_log_text(exc)[:300]
+                self.last_error = str(sanitize_log_text(exc))[:300]
                 self.reconnect_count += 1
                 sleep_for = min(backoff, self.settings.angelone_ws_reconnect_max_seconds)
                 jitter = 0.25 * sleep_for
                 await asyncio.sleep(sleep_for + (jitter * (time.time() % 1)))
                 backoff = min(sleep_for * 2, self.settings.angelone_ws_reconnect_max_seconds)
+
+    async def _heartbeat_loop(self, ws, heartbeat_seconds: float) -> None:
+        """SmartAPI WS v2 requires a text "ping" -> "pong" heartbeat."""
+        while not self._stop.is_set():
+            try:
+                await asyncio.sleep(heartbeat_seconds)
+                await ws.send("ping")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("angelone.ws.heartbeat_send_failed: %s", sanitize_log_text(exc)[:200])
+                break
 
     async def _connect_once(self) -> None:
         try:
@@ -590,35 +680,70 @@ class AngelOneStreamManager:
             "x-client-code": self.settings.angelone_client_code,
             "x-feed-token": session.feed_token,
         }
-        async with websockets.connect(WS_URL, additional_headers=headers, ping_interval=self.settings.angelone_ws_heartbeat_seconds, ping_timeout=self.settings.angelone_ws_heartbeat_seconds, max_size=2**20) as ws:
-            self._ws = ws
-            self.connected = True
-            self.last_error = None
-            logger.info("angelone.ws.connected")
-            # resubscribe
-            for mode, exmap in self._subscriptions.items():
-                for ex_type, tokens in exmap.items():
-                    if tokens:
-                        await self._send_subscribe(mode, ex_type, sorted(tokens))
-            async for msg in ws:
-                if self._stop.is_set():
-                    break
-                if isinstance(msg, (bytes, bytearray)):
-                    tick = parse_ws_binary(bytes(msg))
-                    token = str(tick.get("token") or "")
-                    ex_type = int(tick.get("exchange_type") or 0)
-                    if token:
-                        tick["received_at"] = _now().isoformat()
-                        tick["provider"] = "angelone"
-                        tick["stale"] = False
-                        self._latest[(ex_type, token)] = tick
-                        self.last_message_at = _now()
-                else:
-                    # text control/pong
-                    text = str(msg)
-                    if text.lower() == "pong":
-                        self.last_message_at = _now()
-        self.connected = False
+        heartbeat = max(5, min(30, int(self.settings.angelone_ws_heartbeat_seconds)))
+        try:
+            # Protocol-level pings are disabled: SmartAPI expects application-level
+            # text ping/pong frames, handled by _heartbeat_loop below.
+            async with websockets.connect(
+                WS_URL, additional_headers=headers,
+                ping_interval=None, ping_timeout=None,
+                open_timeout=self.settings.http_timeout_seconds, max_size=2**20,
+            ) as ws:
+                self._ws = ws
+                self.connected = True
+                self.last_error = None
+                logger.info("angelone.ws.connected")
+                # resubscribe to the deduplicated subscription set
+                for mode, exmap in self._subscriptions.items():
+                    for ex_type, tokens in exmap.items():
+                        if tokens:
+                            await self._send_subscribe(mode, ex_type, sorted(tokens))
+                last_pong = time.monotonic()
+                heartbeat_task = asyncio.create_task(self._heartbeat_loop(ws, heartbeat), name="angelone-ws-heartbeat")
+                try:
+                    async for msg in ws:
+                        if self._stop.is_set():
+                            break
+                        if isinstance(msg, (bytes, bytearray)):
+                            tick = parse_ws_binary(bytes(msg))
+                            token = str(tick.get("token") or "")
+                            ex_type = int(tick.get("exchange_type") or 0)
+                            if token:
+                                tick["received_at"] = _now().isoformat()
+                                tick["provider"] = "angelone"
+                                tick["stale"] = False
+                                self._latest[(ex_type, token)] = tick
+                                self.last_message_at = _now()
+                            last_pong = time.monotonic()
+                        else:
+                            text = str(msg).strip().lower()
+                            if text == "ping":
+                                await ws.send("pong")
+                                last_pong = time.monotonic()
+                                self.last_message_at = _now()
+                            elif text == "pong":
+                                last_pong = time.monotonic()
+                                self.last_message_at = _now()
+                        if time.monotonic() - last_pong > heartbeat * 3:
+                            raise AngelOneError("SmartAPI WebSocket heartbeat timed out")
+                finally:
+                    heartbeat_task.cancel()
+                    try:
+                        await heartbeat_task
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                    self._ws = None
+                    self.connected = False
+        except Exception as exc:
+            # 401/403 handshake means a stale feed token; invalidate the cached
+            # session so the next reconnect performs a fresh login.
+            response = getattr(exc, "response", None)
+            status = getattr(response, "status_code", None)
+            lowered = str(exc).lower()
+            if status in (401, 403) or any(s in lowered for s in ("401", "403", "unauthorized", "forbidden")):
+                self.client._session = None
+                logger.warning("angelone.ws.auth_rejected; cached session invalidated for re-login")
+            raise
 
 
 # module-level singletons (per process)
@@ -636,6 +761,19 @@ def get_angelone_client(settings: Settings) -> AngelOneClient:
 
 def get_angelone_master() -> AngelOneInstrumentMaster:
     return _master_singleton
+
+
+async def resolve_or_refresh_master(
+    *,
+    exchange: str,
+    ticker: str,
+    provider_symbols: dict[str, Any] | None = None,
+) -> InstrumentToken | None:
+    """Resolve a symbol, refreshing the public scrip master on demand."""
+    master = get_angelone_master()
+    if master.count() == 0:
+        await master.refresh(force=False)
+    return master.resolve(exchange=exchange, ticker=ticker, provider_symbols=provider_symbols)
 
 
 def get_angelone_stream(settings: Settings) -> AngelOneStreamManager:

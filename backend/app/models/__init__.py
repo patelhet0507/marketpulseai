@@ -23,6 +23,13 @@ from app.models.market import (
     PriceDataIssue,
     PriceProviderRun,
 )
+from app.models.scalper import (
+    InstrumentFundamentals,
+    ScalperAlert,
+    ScalperAlertEvent,
+    ScalperSavedScreen,
+)
+from app.models.signals import IndexConstituent
 from app.models.sources import IngestionJob, Source, SourceRun
 from app.models.telegram import (
     TelegramBotConfig,
@@ -94,4 +101,9 @@ __all__ = [
     "JobExecution",
     "OperationalAlert",
     "SchedulerLease",
+    "ScalperSavedScreen",
+    "InstrumentFundamentals",
+    "ScalperAlert",
+    "ScalperAlertEvent",
+    "IndexConstituent",
 ]

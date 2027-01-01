@@ -45,7 +45,7 @@ from app.db.session import (
     pool_checkout_timeout_retry,
     pool_status,
 )
-from app.models.market import Instrument
+from app.models.market import Exchange, Instrument
 from app.models.operations import JobExecution, SchedulerLease
 from app.models.sources import Source
 from app.models.user import WatchlistItem
@@ -129,25 +129,43 @@ async def evaluate_job(settings: Settings) -> dict:
 
 
 async def price_job(settings: Settings) -> dict:
-    if not settings.enable_yahoo_prices:
-        return {"skipped": True, "reason": "ENABLE_YAHOO_PRICES is false"}
-    from app.services.market_data import PriceIngestionService
+    if not (settings.angelone_configured or settings.enable_yahoo_prices):
+        return {
+            "skipped": True,
+            "reason": "No price provider enabled (configure ANGELONE_* credentials or ENABLE_YAHOO_PRICES)",
+        }
+    from app.services.market_data import make_price_ingestion_service, provider_key_for
 
     with SafeSession(settings) as db:
         instrument_ids = db.scalars(select(WatchlistItem.instrument_id).distinct()).all()
         instruments = db.scalars(
             select(Instrument).where(Instrument.id.in_(instrument_ids)).limit(20)
         ).all() if instrument_ids else []
-        service = PriceIngestionService(db, settings)
         processed = 0
+        failed = 0
+        by_provider: dict[str, int] = {}
         for instrument in instruments:
+            exchange = db.get(Exchange, instrument.exchange_id) if instrument.exchange_id else None
+            exchange_code = exchange.code if exchange else ""
+            key = provider_key_for(settings, exchange_code, ticker=instrument.ticker)
             try:
+                service = make_price_ingestion_service(
+                    db, settings, exchange_code=exchange_code, ticker=instrument.ticker
+                )
                 await service.fetch_and_store(instrument)
                 processed += 1
+                by_provider[key] = by_provider.get(key, 0) + 1
             except Exception as exc:
-                logger.warning("Price refresh failed for %s: %s", instrument.ticker, exc)
+                failed += 1
+                logger.warning(
+                    "Price refresh failed for %s (provider=%s): %s",
+                    instrument.ticker, key, sanitize_error(exc),
+                )
                 db.rollback()
-        return {"records_processed": processed}
+            if key == "angelone":
+                # Conservative pacing to respect SmartAPI per-second rate limits.
+                await asyncio.sleep(max(0.0, 1.0 / max(0.1, settings.angelone_rate_limit_per_second)))
+        return {"records_processed": processed, "records_failed": failed, "providers": by_provider}
 
 
 async def telegram_dispatch_job(settings: Settings) -> dict:
@@ -340,6 +358,49 @@ async def evaluate_alerts_job(settings: Settings) -> dict:
         return {"records_processed": len(alerts), "active_alerts": len(alerts)}
 
 
+async def scalper_alert_sweep_job(settings: Settings) -> dict:
+    """Rate-limited Scalper alert evaluation over rules' instruments.
+
+    Stale/unavailable snapshots never fire (enforced in process_alerts), so the
+    sweep is safe to run outside market hours. Telegram delivery is queued via
+    the existing dispatch pipeline; this job never places orders.
+    """
+    if not (getattr(settings, "angelone_enabled", False) and settings.angelone_configured):
+        return {"skipped": True, "reason": "Angel One not configured", "triggered": 0}
+    from app.models.scalper import ScalperAlert
+    from app.services.scalper.alerts import process_alerts
+    from app.services.scalper.market import ScalperMarketService
+
+    with SafeSession(settings) as db:
+        alert_rows = db.scalars(
+            select(ScalperAlert).where(ScalperAlert.enabled.is_(True))
+        ).all()
+        instrument_ids = {a.instrument_id for a in alert_rows if a.instrument_id}
+        if not instrument_ids:
+            return {"rules": len(alert_rows), "instruments": 0, "triggered": 0}
+        instruments = list(db.scalars(
+            select(Instrument).where(Instrument.id.in_(instrument_ids))
+        ).all())[:25]
+        service = ScalperMarketService(db, settings)
+        quotes, quote_error = await service.fetch_quotes(instruments)
+        snapshots = []
+        for instrument in instruments:
+            try:
+                snapshots.append(await service.build_snapshot(
+                    instrument, "5m",
+                    quote=quotes.get(instrument.id), quote_error=quote_error,
+                ))
+            except Exception as exc:  # one bad symbol must not kill the sweep
+                logger.warning("Scalper snapshot failed for %s: %s", instrument.ticker, sanitize_error(exc))
+        triggered = process_alerts(db, settings, snapshots)
+        return {
+            "rules": len(alert_rows),
+            "instruments": len(instruments),
+            "snapshots": len(snapshots),
+            "triggered": len(triggered),
+        }
+
+
 async def scheduler_heartbeat_job(settings: Settings) -> dict:
     with SafeSession(settings) as db:
         acquire_or_renew_lease(db, settings)
@@ -356,6 +417,7 @@ JOB_HANDLERS: dict[str, Any] = {
     "retry_due_jobs": retry_due_job,
     "expire_worker_leases": expire_worker_leases_job,
     "evaluate_alerts": evaluate_alerts_job,
+    "scalper_alert_sweep": scalper_alert_sweep_job,
     "scheduler_heartbeat": scheduler_heartbeat_job,
     "telegram_dispatch": telegram_dispatch_job,
     "telegram_market_scan": telegram_market_scan_job,
@@ -371,6 +433,7 @@ JOB_INTERVALS: dict[str, tuple[str, int]] = {
     "retry_due_jobs": ("minutes", 1),
     "expire_worker_leases": ("minutes", 2),
     "evaluate_alerts": ("minutes", 5),
+    "scalper_alert_sweep": ("minutes", 5),
     "scheduler_heartbeat": ("minutes", 1),
     "telegram_dispatch": ("seconds", 30),
     "telegram_market_scan": ("minutes", 15),

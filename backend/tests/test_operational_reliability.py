@@ -87,9 +87,19 @@ def test_health_state_calculation():
 
 
 def test_component_and_aggregated_health_endpoints(client, db):
+    from pathlib import Path
+
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    cfg = Config(str(backend_dir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    head = ScriptDirectory.from_config(cfg).get_current_head()
+
     db.execute(text("DROP TABLE IF EXISTS alembic_version"))
     db.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)"))
-    db.execute(text("INSERT INTO alembic_version (version_num) VALUES ('a7c3e9d24f51')"))
+    db.execute(text("INSERT INTO alembic_version (version_num) VALUES (:rev)"), {"rev": head})
     db.commit()
     for endpoint in ("/api/health/database", "/api/health/migrations", "/api/health/scheduler", "/api/health/providers",
                      "/api/health/workers", "/api/health/market-data", "/api/health/status"):
@@ -112,7 +122,7 @@ def test_component_and_aggregated_health_endpoints(client, db):
     assert revision is None  # connectivity checks are separate from schema checks
     migration, revision = check_migrations(db, get_settings())
     assert migration.state == "HEALTHY"
-    assert revision == "a7c3e9d24f51"
+    assert revision == head
 
 
 # -- Job reliability ----------------------------------------------------------

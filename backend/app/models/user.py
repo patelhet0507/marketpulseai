@@ -102,6 +102,7 @@ class Watchlist(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
     is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_scalper: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     items: Mapped[list["WatchlistItem"]] = relationship(back_populates="watchlist", cascade="all, delete-orphan")
 
@@ -113,6 +114,7 @@ class WatchlistItem(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     watchlist_id: Mapped[str] = mapped_column(ForeignKey("watchlists.id", ondelete="CASCADE"), nullable=False)
     instrument_id: Mapped[str] = mapped_column(ForeignKey("instruments.id"), nullable=False)
     note: Mapped[str | None] = mapped_column(Text)
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     watchlist: Mapped[Watchlist] = relationship(back_populates="items")
 

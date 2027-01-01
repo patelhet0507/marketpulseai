@@ -85,6 +85,38 @@ def validate_environment(settings: Settings) -> tuple[list[str], list[str]]:
     if settings.trust_proxy_headers:
         warnings.append("TRUST_PROXY_HEADERS=true: ensure X-Forwarded-For is only set by a trusted proxy")
 
+    # Angel One is optional, but never partially configured in production.
+    # Errors name variables only - never credential values.
+    a_keys = (
+        "ANGELONE_API_KEY", "ANGELONE_CLIENT_CODE",
+        "ANGELONE_PIN", "ANGELONE_TOTP_SECRET",
+    )
+    a_values = (
+        settings.angelone_api_key, settings.angelone_client_code,
+        settings.angelone_pin, settings.angelone_totp_secret,
+    )
+    if any(a_values) and not all(a_values):
+        missing = [key for key, value in zip(a_keys, a_values) if not value]
+        errors.append(f"Angel One is partially configured; missing: {', '.join(missing)}")
+    if settings.angelone_enabled and all(a_values):
+        if settings.angelone_default_mode not in {"LTP", "QUOTE", "SNAP_QUOTE"}:
+            errors.append("ANGELONE_DEFAULT_MODE must be LTP, QUOTE, or SNAP_QUOTE")
+        if settings.angelone_preferred_exchange.upper() not in {"NSE", "BSE"}:
+            errors.append("ANGELONE_PREFERRED_EXCHANGE must be NSE or BSE")
+        if settings.angelone_rate_limit_per_second <= 0:
+            errors.append("ANGELONE_RATE_LIMIT_PER_SECOND must be greater than 0")
+        if not (0 <= settings.angelone_token_refresh_margin_seconds < 3600):
+            errors.append("ANGELONE_TOKEN_REFRESH_MARGIN_SECONDS must be between 0 and 3599")
+        if not (5 <= settings.angelone_ws_heartbeat_seconds <= 30):
+            errors.append("ANGELONE_WS_HEARTBEAT_SECONDS must be between 5 and 30")
+        if settings.angelone_ws_reconnect_max_seconds < 1:
+            errors.append("ANGELONE_WS_RECONNECT_MAX_SECONDS must be at least 1")
+        if settings.angelone_stream_enabled:
+            warnings.append(
+                "ANGELONE_STREAM_ENABLED=true: confirm SmartAPI WS v2 text ping/pong "
+                "heartbeat behaviour before relying on live streaming in production"
+            )
+
     return errors, warnings
 
 

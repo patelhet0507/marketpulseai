@@ -19,6 +19,14 @@ from app.db.session import check_database_connection
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _alembic_head() -> str:
+    cfg = Config(str(ROOT / "backend" / "alembic.ini"))
+    cfg.set_main_option("script_location", str(ROOT / "backend" / "alembic"))
+    heads = ScriptDirectory.from_config(cfg).get_heads()
+    assert len(heads) == 1, f"expected a single alembic head, got {heads}"
+    return heads[0]
+
+
 def _prod_settings(**overrides) -> Settings:
     values = dict(
         _env_file=None,
@@ -152,17 +160,18 @@ def test_health_endpoints_and_readiness(client, db):
     db.execute(text("DROP TABLE IF EXISTS alembic_version"))
     db.commit()
     assert client.get("/api/health/ready").status_code == 503
+    head = _alembic_head()
     db.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)"))
-    db.execute(text("INSERT INTO alembic_version (version_num) VALUES ('a7c3e9d24f51')"))
+    db.execute(text("INSERT INTO alembic_version (version_num) VALUES (:rev)"), {"rev": head})
     db.commit()
     ready = client.get("/api/health/ready")
     assert ready.status_code == 200, ready.text
     assert ready.json()["status"] == "ready"
-    assert ready.json()["revision"] == "a7c3e9d24f51"
+    assert ready.json()["revision"] == head
     db.execute(text("UPDATE alembic_version SET version_num = 'older_revision'"))
     db.commit()
     assert client.get("/api/health/ready").status_code == 503
-    db.execute(text("UPDATE alembic_version SET version_num = 'a7c3e9d24f51'"))
+    db.execute(text("UPDATE alembic_version SET version_num = :rev"), {"rev": head})
     db.commit()
     legacy = client.get("/api/health").json()
     assert legacy["status"] in {"ok", "degraded"}
@@ -260,7 +269,7 @@ def test_ci_workflow_and_single_alembic_head():
     cfg = Config(str(ROOT / "backend" / "alembic.ini"))
     cfg.set_main_option("script_location", str(ROOT / "backend" / "alembic"))
     heads = ScriptDirectory.from_config(cfg).get_heads()
-    assert len(heads) == 1 and heads[0] == "a7c3e9d24f51"
+    assert len(heads) == 1  # single linear head; revision advances with migrations
 
 
 def test_documented_environment_and_backup_files_exist():

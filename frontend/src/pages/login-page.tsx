@@ -1,4 +1,4 @@
-import { Lock, LogIn } from "lucide-react";
+import { AlertTriangle, Lock, LogIn } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { BrandMark } from "@/components/layout/brand";
@@ -19,6 +19,7 @@ export default function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
 
   const from = (location.state as { from?: string } | null)?.from ?? "/";
+  const sessionExpiredNotice = Boolean((location.state as { expired?: boolean } | null)?.expired);
   if (!loading && user) return <Navigate to={from} replace />;
 
   const submit = async (event: FormEvent) => {
@@ -51,6 +52,12 @@ export default function LoginPage() {
           </CardHeader>
           <CardContent>
             <form className="space-y-4" onSubmit={submit}>
+              {sessionExpiredNotice && !error ? (
+                <div role="alert" className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2.5 text-xs leading-5 text-warn">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>Your session expired for security. Please sign in again to continue where you left off.</span>
+                </div>
+              ) : null}
               {error ? <ErrorState message={error} /> : null}
               <div>
                 <Label htmlFor="login-email">Email</Label>

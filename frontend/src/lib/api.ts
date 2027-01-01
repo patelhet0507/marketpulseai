@@ -113,10 +113,25 @@ async function request<T>(path: string, init: RequestInit = {}, retry = true, ne
     let context: unknown;
     try {
       const body = await response.json();
-      if (typeof body?.detail === "string") detail = body.detail;
-      else if (Array.isArray(body?.detail)) detail = body.detail.map((d: { msg?: string }) => d.msg ?? "invalid").join("; ");
-      else if (body?.error) detail = `${body.error}: ${body.detail ?? ""}`;
-      context = body?.context ?? body;
+      const errorObject =
+        body?.error && typeof body.error === "object" ? (body.error as Record<string, unknown>) : null;
+      if (typeof body?.detail === "string" && body.detail.trim()) {
+        detail = body.detail;
+      } else if (Array.isArray(body?.detail)) {
+        detail = body.detail
+          .map((d: { msg?: string; loc?: (string | number)[] }) => {
+            const field = Array.isArray(d?.loc) ? d.loc.filter((p) => p !== "body").slice(-1)[0] : undefined;
+            return field ? `${String(field)}: ${d.msg ?? "invalid"}` : (d?.msg ?? "invalid");
+          })
+          .join("; ");
+      } else if (errorObject && typeof errorObject.message === "string") {
+        detail = errorObject.message;
+      } else if (typeof body?.error === "string") {
+        detail = `${body.error}: ${body.detail ?? ""}`;
+      }
+      // Prefer the standardized error object as context (carries request_id),
+      // while retaining the whole body for older endpoints.
+      context = errorObject ?? body?.context ?? body;
     } catch {
       /* non-JSON error body */
     }

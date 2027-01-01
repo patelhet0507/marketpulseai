@@ -221,6 +221,15 @@ def route_required_permission(method: str, path: str) -> Permission | None:
         return Permission.SAVED_RESEARCH_MANAGE
     if path.startswith("/watchlists"):
         return Permission.WATCHLISTS_MANAGE
+    if path.startswith("/scalper/fundamentals/import"):
+        return Permission.SETTINGS_MANAGE
+    if path.startswith("/scalper"):
+        return Permission.WATCHLISTS_MANAGE
+    if path.startswith("/signals/constituents/import"):
+        return Permission.SETTINGS_MANAGE
+    if path.startswith("/signals"):
+        # Feed/overview are POST/GET reads; every role includes watchlists:manage.
+        return Permission.WATCHLISTS_MANAGE
     if path.startswith("/notifications"):
         return Permission.NOTIFICATIONS_MANAGE
     if path.startswith("/sources") or path.startswith("/ingestion"):

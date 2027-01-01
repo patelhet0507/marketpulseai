@@ -14,17 +14,25 @@ class WatchlistCreate(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     description: str | None = None
     is_default: bool = False
+    is_scalper: bool = False
 
 
 class WatchlistUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
     description: str | None = None
     is_default: bool | None = None
+    is_scalper: bool | None = None
 
 
 class WatchlistItemCreate(BaseModel):
     instrument_id: str
     note: str | None = None
+    pinned: bool = False
+
+
+class WatchlistItemUpdate(BaseModel):
+    note: str | None = None
+    pinned: bool | None = None
 
 
 class PushTokenRegister(BaseModel):
@@ -38,6 +46,7 @@ class WatchlistItemOut(ORMBase):
     watchlist_id: str
     instrument_id: str
     note: str | None = None
+    pinned: bool = False
     ticker: str | None = None
     company_name: str | None = None
     exchange: str | None = None
@@ -59,6 +68,7 @@ class WatchlistOut(ORMBase):
     name: str
     description: str | None = None
     is_default: bool
+    is_scalper: bool = False
     items: list[WatchlistItemOut] = Field(default_factory=list)
     created_at: datetime
 

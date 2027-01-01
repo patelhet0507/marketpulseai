@@ -118,15 +118,17 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
 
 
 def cmd_fetch_prices(args: argparse.Namespace) -> None:
-    from app.models.market import Instrument
-    from app.services.market_data import PriceIngestionService
+    from app.core.logging import sanitize_log_text
+    from app.models.market import Exchange, Instrument
+    from app.services.market_data import make_price_ingestion_service, provider_key_for
 
     settings = get_settings()
     if args.enable_yahoo:
         settings.enable_yahoo_prices = True
-    if not settings.enable_yahoo_prices:
+    if not (settings.angelone_configured or settings.enable_yahoo_prices or args.provider):
         print(
-            "Yahoo price access is disabled. Re-run with --enable-yahoo or set ENABLE_YAHOO_PRICES=true.",
+            "No price provider enabled. Configure ANGELONE_* credentials, set "
+            "ENABLE_YAHOO_PRICES=true, pass --provider, or re-run with --enable-yahoo.",
             file=sys.stderr,
         )
         raise SystemExit(2)
@@ -141,17 +143,25 @@ def cmd_fetch_prices(args: argparse.Namespace) -> None:
             if not instruments:
                 print("No instruments matched.")
                 return
-            service = PriceIngestionService(db, settings)
             end = datetime.now(timezone.utc)
-            start = end - timedelta(days=args.days)
+            # Default is an incremental refresh (bounded 1-day overlap). Passing
+            # --days explicitly forces a fixed historical window.
+            start = end - timedelta(days=args.days) if args.days is not None else None
             ok = failed = 0
             for instrument in instruments:
+                exchange = db.get(Exchange, instrument.exchange_id) if instrument.exchange_id else None
+                exchange_code = exchange.code if exchange else ""
+                key = provider_key_for(settings, exchange_code, args.provider, ticker=instrument.ticker)
                 try:
+                    service = make_price_ingestion_service(
+                        db, settings, exchange_code=exchange_code,
+                        requested_provider=args.provider, ticker=instrument.ticker,
+                    )
                     stored = await service.fetch_and_store(instrument, start=start, end=end)
-                    print(f"{instrument.ticker:14s} stored={stored}")
+                    print(f"{instrument.ticker:14s} provider={key:10s} stored={stored}")
                     ok += 1
                 except Exception as exc:
-                    print(f"{instrument.ticker:14s} FAILED: {exc}")
+                    print(f"{instrument.ticker:14s} provider={key:10s} FAILED: {sanitize_log_text(exc)}")
                     db.rollback()
                     failed += 1
                 if args.sleep:
@@ -231,13 +241,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     prices = sub.add_parser("fetch-prices", help="Fetch daily OHLCV from the configured price provider")
     prices.add_argument("--ticker", action="append", help="Ticker (repeatable); default all active instruments")
-    prices.add_argument("--days", type=int, default=365)
+    prices.add_argument("--days", type=int, default=None, help="Explicit lookback days (default: incremental refresh from latest stored bar)")
     prices.add_argument("--limit", type=int, default=50)
     prices.add_argument("--sleep", type=float, default=0.5, help="Seconds between instruments (be polite)")
     prices.add_argument(
         "--enable-yahoo",
         action="store_true",
         help="Opt in to the unofficial Yahoo endpoint for this run",
+    )
+    prices.add_argument(
+        "--provider",
+        default=None,
+        help="Force a specific price provider key (e.g. angelone, yahoo)",
     )
     prices.set_defaults(func=cmd_fetch_prices)
 

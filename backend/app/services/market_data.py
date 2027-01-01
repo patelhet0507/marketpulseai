@@ -87,6 +87,46 @@ def provider_symbol_for(instrument: Instrument, exchange_code: str, provider_key
     return ticker or None
 
 
+def provider_key_for(
+    settings: Settings,
+    exchange_code: str | None,
+    requested: str | None = None,
+    *,
+    ticker: str | None = None,
+) -> str:
+    """Single source of truth for instrument-specific price provider selection.
+
+    NSE/BSE equities prefer Angel One when configured; Yahoo remains an
+    explicitly configured fallback. NSE/BSE indices (caret tickers) are not in
+    Angel One's equity scrip master and stay on Yahoo when enabled. US and
+    other exchanges stay on Yahoo.
+    """
+    if requested:
+        return requested
+    exchange = (exchange_code or "").upper()
+    if exchange in {"NSE", "BSE"}:
+        is_index = (ticker or "").startswith("^")
+        if settings.angelone_configured and not is_index:
+            return "angelone"
+        if settings.enable_yahoo_prices:
+            return "yahoo"
+        return "india_exchange_prices"
+    return "yahoo"
+
+
+def make_price_ingestion_service(
+    db: Session,
+    settings: Settings,
+    *,
+    exchange_code: str | None,
+    requested_provider: str | None = None,
+    ticker: str | None = None,
+) -> PriceIngestionService:
+    """Create an ingestion service using the shared provider-selection policy."""
+    key = provider_key_for(settings, exchange_code, requested_provider, ticker=ticker)
+    return PriceIngestionService(db, settings, provider=get_price_provider(key))
+
+
 class PriceIngestionService:
     def __init__(self, db: Session, settings: Settings, provider: PriceProvider | None = None):
         self.db = db
@@ -106,7 +146,7 @@ class PriceIngestionService:
         started = utcnow()
         tick = time.perf_counter()
         exchange = self.db.get(Exchange, instrument.exchange_id) if instrument.exchange_id else None
-        symbol = yahoo_symbol_for(instrument, exchange.code if exchange else "")
+        symbol = provider_symbol_for(instrument, exchange.code if exchange else "", self.provider.key)
         status = "failed"
         error = None
         try:
@@ -153,16 +193,55 @@ class PriceIngestionService:
         symbol = provider_symbol_for(instrument, exchange_code, self.provider.key)
         if not symbol and self.provider.key == "yahoo":
             symbol = yahoo_symbol_for(instrument, exchange_code)
+        if not symbol and self.provider.key == "angelone" and exchange_code in {"NSE", "BSE"}:
+            # Auto-map unmapped Indian equities from the live public scrip master
+            # and persist the mapping so scheduled ingestion works without manual
+            # per-instrument setup. Explicit mappings always win.
+            from app.services.angelone import resolve_or_refresh_master
+
+            resolved = await resolve_or_refresh_master(
+                exchange=exchange_code,
+                ticker=instrument.ticker,
+                provider_symbols=instrument.provider_symbols or {},
+            )
+            if resolved is not None:
+                symbols = dict(instrument.provider_symbols or {})
+                symbols["angelone"] = {
+                    "token": resolved.token,
+                    "symbol": resolved.symbol,
+                    "exchange": exchange_code,
+                    "name": resolved.name,
+                }
+                symbols["angelone_token"] = resolved.token
+                symbols["angelone_symbol"] = resolved.symbol
+                instrument.provider_symbols = symbols
+                self.db.commit()
+                symbol = angelone_symbol_for(instrument, exchange_code)
         if not symbol:
             hint = "Set provider_symbols.angelone_token/angelone_symbol" if self.provider.key == "angelone" else "Set metadata.yahoo_symbol or provide a CSV import"
             raise ConnectorUnavailable(
                 f"No price symbol mapping for {instrument.ticker} on {exchange_code or 'unknown'} ({self.provider.key}). {hint}."
             )
+        now = datetime.now(timezone.utc)
+        effective_start = start
+        if effective_start is None:
+            # Incremental refresh: only ask the upstream provider for the recent
+            # window when history is already stored (1-day overlap absorbs
+            # corrections and timezone boundaries without duplicating bars).
+            latest = self.db.scalar(
+                select(PriceBar.timestamp)
+                .where(PriceBar.instrument_id == instrument.id, PriceBar.interval == interval)
+                .order_by(PriceBar.timestamp.desc())
+                .limit(1)
+            )
+            if latest is not None:
+                latest_aware = latest if latest.tzinfo else latest.replace(tzinfo=timezone.utc)
+                effective_start = min(now, max(now - timedelta(days=365), latest_aware - timedelta(days=1)))
         points = await self.provider.fetch_ohlcv(
             symbol,
             interval=interval,
-            start=start or datetime.now(timezone.utc) - timedelta(days=365),
-            end=end or datetime.now(timezone.utc),
+            start=effective_start or now - timedelta(days=365),
+            end=end or now,
         )
         self.last_records_received = len(points)
         if not points:

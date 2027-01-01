@@ -17,7 +17,13 @@ export function ProtectedRoute({ permission }: { permission?: string }) {
     );
   }
   if (!user && (config?.auth_required || sessionExpired)) {
-    return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+    return (
+      <Navigate
+        to="/login"
+        state={{ from: location.pathname, expired: sessionExpired }}
+        replace
+      />
+    );
   }
   // Mandatory SEBI disclaimer: blocks every dashboard route until the user
   // acknowledges for this login session. The backend persists the

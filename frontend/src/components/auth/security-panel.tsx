@@ -1,5 +1,8 @@
 import { BellRing, KeyRound, Lock, Mail, RefreshCw, Shield, Trash2, Users } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useToast } from "@/components/feedback/toast";
+import { useConfirm } from "@/components/feedback/modal";
+import { describeError } from "@/lib/errors";
 import { Section } from "@/components/common/section";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,8 +33,13 @@ const EMAIL_EVENT_LABELS: Record<string, string> = {
 
 export function SecurityPanel() {
   const { user, permissions, role, hasPermission, updateProfile } = useAuth();
+  const toast = useToast();
+  const confirm = useConfirm();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const [, forceRender] = useState(0);
   const [name, setName] = useState(user?.display_name ?? "");
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -61,13 +69,43 @@ export function SecurityPanel() {
     // Forms must never perform a native submit: that reloads the page at the
     // current URL (which static hosts answer with a 404).
     event?.preventDefault();
+    // Prevent double-submit / double-click firing the same mutation twice.
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
     setError(null);
     setNotice(null);
     try {
       await action();
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : String(err));
+      const d = describeError(err, { area: "settings" });
+      setError(d.message);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
+  };
+
+  /** Run a mutation after an explicit confirmation; toast the outcome. */
+  const confirmed = async (options: {
+    title: string;
+    description: string;
+    confirmLabel?: string;
+    tone?: "danger" | "warning" | "primary" | "info";
+    success: string;
+    run: () => Promise<unknown>;
+  }) => {
+    const ok = await confirm.confirm({
+      title: options.title,
+      description: options.description,
+      confirmLabel: options.confirmLabel,
+      tone: options.tone ?? "danger",
+    });
+    if (!ok) return;
+    await wrap(async () => {
+      await options.run();
+      toast.success(options.success);
+    });
   };
 
   if (!user) {
@@ -163,10 +201,15 @@ export function SecurityPanel() {
           <CardHeader>
             <CardTitle className="flex items-center justify-between">
               <span>Active sessions</span>
-              <Button size="sm" variant="ghost" onClick={() => wrap(async () => {
-                await api.delete("/auth/sessions");
-                sessions.refetch();
-                setNotice("All sessions revoked.");
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void confirmed({
+                title: "Revoke all sessions?",
+                description: "Every signed-in device — including this one — will be logged out immediately. You will need to sign in again.",
+                confirmLabel: "Revoke all sessions",
+                success: "All sessions revoked. Please sign in again.",
+                run: async () => {
+                  await api.delete("/auth/sessions");
+                  await sessions.refetch();
+                },
               })}>Revoke all</Button>
             </CardTitle>
           </CardHeader>
@@ -181,9 +224,15 @@ export function SecurityPanel() {
                       <p className="truncate">{s.user_agent || "Unknown client"} {s.is_current ? <Badge variant="bull">current</Badge> : null}</p>
                       <p className="text-[10px] text-muted">{s.ip_address ?? "—"} · expires {formatDateTime(s.expires_at)}</p>
                     </div>
-                    <Button size="sm" variant="ghost" aria-label="Revoke session" onClick={() => wrap(async () => {
-                      await api.delete(`/auth/sessions/${s.id}`);
-                      sessions.refetch();
+                    <Button size="sm" variant="ghost" aria-label="Revoke session" disabled={busy} onClick={() => void confirmed({
+                      title: "Revoke this session?",
+                      description: "That device will be signed out immediately.",
+                      confirmLabel: "Revoke session",
+                      success: "Session revoked.",
+                      run: async () => {
+                        await api.delete(`/auth/sessions/${s.id}`);
+                        await sessions.refetch();
+                      },
                     })}><Trash2 className="h-3.5 w-3.5" /></Button>
                   </li>
                 ))}
@@ -231,14 +280,27 @@ export function SecurityPanel() {
                       </p>
                     </div>
                     <div className="flex gap-1">
-                      <Button size="sm" variant="ghost" title="Rotate" aria-label={`Rotate API key ${k.name}`} onClick={() => wrap(async () => {
-                        const rotated = await api.post<PersonalApiKey>(`/auth/api-keys/${k.id}/rotate`);
-                        setOneTimeSecret(rotated.token ?? null);
-                        keys.refetch();
+                      <Button size="sm" variant="ghost" title="Rotate" aria-label={`Rotate API key ${k.name}`} disabled={busy} onClick={() => void confirmed({
+                        title: `Rotate API key “${k.name}”?`,
+                        description: "The current key stops working immediately. A new key will be shown once — copy it before closing the panel.",
+                        confirmLabel: "Rotate key",
+                        tone: "warning",
+                        success: "API key rotated. Copy the new key now.",
+                        run: async () => {
+                          const rotated = await api.post<PersonalApiKey>(`/auth/api-keys/${k.id}/rotate`);
+                          setOneTimeSecret(rotated.token ?? null);
+                          await keys.refetch();
+                        },
                       })}><RefreshCw className="h-3.5 w-3.5" /></Button>
-                      <Button size="sm" variant="ghost" title="Revoke" aria-label={`Revoke API key ${k.name}`} onClick={() => wrap(async () => {
-                        await api.delete(`/auth/api-keys/${k.id}`);
-                        keys.refetch();
+                      <Button size="sm" variant="ghost" title="Revoke" aria-label={`Revoke API key ${k.name}`} disabled={busy} onClick={() => void confirmed({
+                        title: `Revoke API key “${k.name}”?`,
+                        description: "Any integration using this key will lose access immediately. This cannot be undone.",
+                        confirmLabel: "Revoke key",
+                        success: "API key revoked.",
+                        run: async () => {
+                          await api.delete(`/auth/api-keys/${k.id}`);
+                          await keys.refetch();
+                        },
                       })}><Trash2 className="h-3.5 w-3.5" /></Button>
                     </div>
                   </li>
@@ -355,20 +417,52 @@ export function SecurityPanel() {
                               aria-label={`Role for ${u.email}`}
                               className="h-7 w-32 text-xs"
                               value={u.role}
-                              onChange={(e) => wrap(async () => {
-                                await api.patch(`/auth/users/${u.id}`, { role: e.target.value });
-                                users.refetch();
-                              })}
+                              disabled={busy}
+                              onChange={async (e) => {
+                                const nextRole = e.target.value as Role;
+                                const ok = await confirm.confirm({
+                                  title: `Change ${u.email}'s role to ${nextRole}?`,
+                                  description: "Role changes take effect immediately and may revoke the user's existing sessions.",
+                                  confirmLabel: "Change role",
+                                  tone: "warning",
+                                });
+                                if (!ok) {
+                                  // The select is controlled by server data; force a repaint to revert the option.
+                                  forceRender((x) => x + 1);
+                                  return;
+                                }
+                                await wrap(async () => {
+                                  await api.patch(`/auth/users/${u.id}`, { role: nextRole });
+                                  await users.refetch();
+                                  toast.success("User role updated.");
+                                });
+                              }}
                             >
                               {ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
                             </Select>
-                            <Button size="sm" variant="ghost" onClick={() => wrap(async () => {
-                              await api.patch(`/auth/users/${u.id}`, { is_active: !u.is_active });
-                              users.refetch();
+                            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void confirmed({
+                              title: u.is_active ? `Deactivate ${u.email}?` : `Reactivate ${u.email}?`,
+                              description: u.is_active
+                                ? "The user will be signed out and unable to access the app until reactivated."
+                                : "The user will be able to sign in again.",
+                              confirmLabel: u.is_active ? "Deactivate user" : "Activate user",
+                              tone: u.is_active ? "danger" : "primary",
+                              success: u.is_active ? "User deactivated." : "User activated.",
+                              run: async () => {
+                                await api.patch(`/auth/users/${u.id}`, { is_active: !u.is_active });
+                                await users.refetch();
+                              },
                             })}>{u.is_active ? "Deactivate" : "Activate"}</Button>
-                            <Button size="sm" variant="ghost" title="Issue one-time reset token" onClick={() => wrap(async () => {
-                              const res = await api.post<{ reset_token: string }>(`/auth/users/${u.id}/reset-token`);
-                              setOneTimeSecret(res.reset_token);
+                            <Button size="sm" variant="ghost" title="Issue one-time reset token" disabled={busy} onClick={() => void confirmed({
+                              title: `Generate a reset token for ${u.email}?`,
+                              description: "A one-time token will be generated and shown once. Share it through a trusted channel.",
+                              confirmLabel: "Generate token",
+                              tone: "warning",
+                              success: "Reset token generated — copy it now.",
+                              run: async () => {
+                                const res = await api.post<{ reset_token: string }>(`/auth/users/${u.id}/reset-token`);
+                                setOneTimeSecret(res.reset_token);
+                              },
                             })}>Reset token</Button>
                           </div>
                         </TableCell>

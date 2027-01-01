@@ -29,12 +29,20 @@ import StockDetailPage from "@/pages/stock-detail-page";
 import StockExplorerPage from "@/pages/stock-explorer-page";
 import TelegramPage from "@/pages/telegram-page";
 import WatchlistsPage from "@/pages/watchlists-page";
+import ScalperPage from "@/pages/scalper-page";
+import SignalsPage from "@/pages/signals-page";
 import { AuthProvider } from "@/lib/auth";
+import { ToastProvider } from "@/components/feedback/toast";
+import { ConfirmProvider } from "@/components/feedback/modal";
+import { ErrorBoundary } from "@/components/feedback/error-boundary";
 
 export default function App() {
   return (
-    <AuthProvider>
-      <Routes>
+    <ErrorBoundary scope="app">
+      <ToastProvider>
+        <ConfirmProvider>
+          <AuthProvider>
+            <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
@@ -46,6 +54,8 @@ export default function App() {
             <Route path="/events/:eventId" element={<EventDetailPage />} />
             <Route path="/breaking" element={<BreakingNewsPage />} />
             <Route path="/markets" element={<MarketsPage />} />
+            <Route path="/signals" element={<SignalsPage />} />
+            <Route path="/scalper" element={<ScalperPage />} />
             <Route path="/stocks" element={<StockExplorerPage />} />
             <Route path="/stocks/:instrumentId" element={<StockDetailPage />} />
             <Route element={<ProtectedRoute permission="watchlists:manage" />}>
@@ -76,6 +86,9 @@ export default function App() {
           </Route>
         </Route>
       </Routes>
-    </AuthProvider>
+          </AuthProvider>
+        </ConfirmProvider>
+      </ToastProvider>
+    </ErrorBoundary>
   );
 }

@@ -337,6 +337,17 @@ class Settings(BaseSettings):
         return self.auth_cookie_secure if self.auth_cookie_secure is not None else self.is_production
 
     @property
+    def angelone_configured(self) -> bool:
+        """Whether Angel One is enabled and has all four backend-only credentials."""
+        return bool(
+            self.angelone_enabled
+            and self.angelone_api_key
+            and self.angelone_client_code
+            and self.angelone_pin
+            and self.angelone_totp_secret
+        )
+
+    @property
     def telegram_configured(self) -> bool:
         return bool(self.telegram_bot_token)
 

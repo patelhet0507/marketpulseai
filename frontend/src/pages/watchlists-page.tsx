@@ -10,11 +10,16 @@ import { ErrorState } from "@/components/ui/error-state";
 import { Input, Select } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useApi } from "@/hooks/useApi";
-import { ApiError, api, buildQuery } from "@/lib/api";
+import { api, buildQuery } from "@/lib/api";
 import type { Instrument, Watchlist } from "@/lib/types";
 import { formatDateTime } from "@/lib/utils";
+import { useToast } from "@/components/feedback/toast";
+import { useConfirm } from "@/components/feedback/modal";
+import { describeError } from "@/lib/errors";
 
 export default function WatchlistsPage() {
+  const toast = useToast();
+  const confirm = useConfirm();
   const [newName, setNewName] = useState("");
   const [selections, setSelections] = useState<Record<string, string>>({});
   const [instrumentQuery, setInstrumentQuery] = useState("");
@@ -22,7 +27,6 @@ export default function WatchlistsPage() {
   const [exchangeFilter, setExchangeFilter] = useState("");
   const [countryFilter, setCountryFilter] = useState("");
   const [sectorFilter, setSectorFilter] = useState("");
-  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const { data: watchlists, loading, error: loadError, refetch } = useApi(
     () => api.get<Watchlist[]>("/watchlists"),
@@ -47,17 +51,38 @@ export default function WatchlistsPage() {
     [debouncedInstrumentQuery, exchangeFilter, countryFilter, sectorFilter],
   );
 
-  const act = async (fn: () => Promise<unknown>) => {
+  const run = async (fn: () => Promise<unknown>, successMessage?: string) => {
     setBusy(true);
-    setError(null);
     try {
       await fn();
-      refetch();
+      if (successMessage) toast.success(successMessage);
+      await refetch();
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : String(err));
+      const d = describeError(err, { area: "watchlist" });
+      // The originating button stays available, so the user can safely retry.
+      toast.error(d.title, d.message, { dedupeKey: `watchlist-action:${d.code}` });
     } finally {
       setBusy(false);
     }
+  };
+
+  const deleteWatchlist = async (watchlist: Watchlist) => {
+    const ok = await confirm.confirm({
+      title: `Delete watchlist “${watchlist.name}”?`,
+      description:
+        "This permanently removes the watchlist and its saved stock selections. The stocks themselves and their market data are not deleted. This cannot be undone.",
+      confirmLabel: "Delete watchlist",
+      tone: "danger",
+    });
+    if (!ok) return;
+    await run(() => api.delete(`/watchlists/${watchlist.id}`), "Watchlist deleted successfully.");
+  };
+
+  const removeItem = async (watchlist: Watchlist, itemId: string, ticker?: string) => {
+    await run(
+      () => api.delete(`/watchlists/${watchlist.id}/items/${itemId}`),
+      `${ticker ?? "Stock"} removed from ${watchlist.name}.`,
+    );
   };
 
   return (
@@ -74,10 +99,11 @@ export default function WatchlistsPage() {
           onSubmit={(event) => {
             event.preventDefault();
             if (!newName.trim()) return;
-            act(async () => {
-              await api.post("/watchlists", { name: newName.trim() });
+            const name = newName.trim();
+            void run(async () => {
+              await api.post("/watchlists", { name });
               setNewName("");
-            });
+            }, `Watchlist “${name}” created.`);
           }}
         >
           <Input
@@ -114,7 +140,6 @@ export default function WatchlistsPage() {
         </Select>
       </Card>
 
-      {error ? <ErrorState message={error} /> : null}
       {loadError ? (
         <ErrorState message={loadError} onRetry={refetch} />
       ) : loading ? (
@@ -142,7 +167,7 @@ export default function WatchlistsPage() {
                   size="icon"
                   aria-label={`Delete ${watchlist.name}`}
                   disabled={busy}
-                  onClick={() => act(() => api.delete(`/watchlists/${watchlist.id}`))}
+                  onClick={() => void deleteWatchlist(watchlist)}
                 >
                   <Trash2 className="h-3.5 w-3.5 text-muted hover:text-bear" />
                 </Button>
@@ -184,7 +209,7 @@ export default function WatchlistsPage() {
                           className="h-11 w-11 shrink-0"
                           aria-label={`Remove ${item.ticker ?? item.company_name} from ${watchlist.name}`}
                           disabled={busy}
-                          onClick={() => act(() => api.delete(`/watchlists/${watchlist.id}/items/${item.id}`))}
+                          onClick={() => void removeItem(watchlist, item.id, item.ticker ?? undefined)}
                         >
                           <X className="h-4 w-4" />
                         </Button>
@@ -213,12 +238,12 @@ export default function WatchlistsPage() {
                     variant="secondary"
                     disabled={busy || !selections[watchlist.id]}
                     onClick={() =>
-                      act(async () => {
+                      void run(async () => {
                         await api.post(`/watchlists/${watchlist.id}/items`, {
                           instrument_id: selections[watchlist.id],
                         });
                         setSelections((prev) => ({ ...prev, [watchlist.id]: "" }));
-                      })
+                      }, "Stock added to watchlist.")
                     }
                   >
                     Add

@@ -12,6 +12,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useApi } from "@/hooks/useApi";
 import { ApiError, api, buildQuery } from "@/lib/api";
+import { useToast } from "@/components/feedback/toast";
+import { useConfirm } from "@/components/feedback/modal";
+import { describeError } from "@/lib/errors";
 import type {
   TelegramDelivery,
   TelegramLinkCode,
@@ -43,6 +46,8 @@ function deliveryVariant(status: string) {
 }
 
 export default function TelegramPage() {
+  const toast = useToast();
+  const confirm = useConfirm();
   const { data: status, loading, error, refetch } = useApi(() => api.get<TelegramStatus>("/telegram/status"), []);
   const [deliveryStatus, setDeliveryStatus] = useState("");
   const {
@@ -64,7 +69,6 @@ export default function TelegramPage() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [confirmUnlink, setConfirmUnlink] = useState(false);
 
   // Preference form state, seeded once from the server values.
   const [enabled, setEnabled] = useState(true);
@@ -130,21 +134,41 @@ export default function TelegramPage() {
   const unlinkIdentity = () =>
     wrap(async () => {
       await api.delete("/telegram/identity");
-      setConfirmUnlink(false);
       setVerification(null);
       setInviteNote(null);
       setMessage("Telegram identity unlinked and group access revoked.");
+      toast.success("Telegram identity unlinked", "Group access has been revoked.");
       refetch();
     });
 
   const doUnlink = () =>
     wrap(async () => {
       await api.delete("/telegram/link");
-      setConfirmUnlink(false);
       setLinkCode(null);
       setMessage("Telegram chat unlinked. No further notifications will be sent to it.");
+      toast.success("Telegram chat unlinked", "No further notifications will be sent to this chat.");
       refetch();
     });
+
+  const confirmUnlinkIdentity = async () => {
+    const ok = await confirm.confirm({
+      title: "Unlink Telegram identity?",
+      description: "This revokes the verified identity and your private group access. You can reconnect and re-verify later.",
+      confirmLabel: "Unlink identity",
+      tone: "danger",
+    });
+    if (ok) await unlinkIdentity();
+  };
+
+  const confirmUnlinkChat = async () => {
+    const ok = await confirm.confirm({
+      title: "Unlink Telegram chat?",
+      description: "MarketPulseAI will stop sending notifications to this Telegram chat. You can generate a new linking code later.",
+      confirmLabel: "Unlink chat",
+      tone: "danger",
+    });
+    if (ok) await doUnlink();
+  };
 
   const setPaused = (paused: boolean) =>
     wrap(async () => {
@@ -286,20 +310,9 @@ export default function TelegramPage() {
               <Link2 className="h-3.5 w-3.5" /> Generate linking code
             </Button>
             {status.linked ? (
-              confirmUnlink ? (
-                <>
-                  <Button size="sm" variant="danger" disabled={busy} onClick={doUnlink}>
-                    Confirm unlink
-                  </Button>
-                  <Button size="sm" variant="secondary" disabled={busy} onClick={() => setConfirmUnlink(false)}>
-                    Keep linked
-                  </Button>
-                </>
-              ) : (
-                <Button size="sm" variant="secondary" disabled={busy} onClick={() => setConfirmUnlink(true)}>
-                  <Unlink className="h-3.5 w-3.5" /> Unlink chat
-                </Button>
-              )
+              <Button size="sm" variant="secondary" disabled={busy} onClick={() => void confirmUnlinkChat()}>
+                <Unlink className="h-3.5 w-3.5" /> Unlink chat
+              </Button>
             ) : null}
           </div>
         </div>
@@ -367,15 +380,9 @@ export default function TelegramPage() {
                 Didn&apos;t receive it? Check spam and SMTP configuration, then request a fresh invitation. Requesting a fresh invitation invalidates the previous link.
               </p>
               <div>
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmUnlink(true)}>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => void confirmUnlinkIdentity()}>
                   Unlink my Telegram identity
                 </Button>
-                {confirmUnlink ? (
-                  <span className="ml-2 inline-flex gap-1.5">
-                    <Button size="sm" variant="danger" disabled={busy} onClick={unlinkIdentity}>Confirm unlink</Button>
-                    <Button size="sm" variant="secondary" disabled={busy} onClick={() => setConfirmUnlink(false)}>Keep linked</Button>
-                  </span>
-                ) : null}
               </div>
             </div>
           )}

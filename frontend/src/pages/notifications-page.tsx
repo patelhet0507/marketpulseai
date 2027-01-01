@@ -13,6 +13,9 @@ import { Pagination } from "@/components/ui/pagination";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useApi } from "@/hooks/useApi";
 import { ApiError, api, buildQuery } from "@/lib/api";
+import { useToast } from "@/components/feedback/toast";
+import { useConfirm } from "@/components/feedback/modal";
+import { describeError } from "@/lib/errors";
 import { IMPACT_OPTIONS, PRIORITY_OPTIONS } from "@/lib/constants";
 import { enablePushNotifications, fcmConfigured, notificationPermission, pushSupported, registerServiceWorker, revokePushDevice } from "@/lib/push";
 import type { NotificationItem, NotificationThresholds, Page, PushDevice } from "@/lib/types";
@@ -21,12 +24,15 @@ import { formatDateTime, relativeTime } from "@/lib/utils";
 const PAGE_SIZE = 20;
 
 export default function NotificationsPage() {
+  const toast = useToast();
+  const confirm = useConfirm();
   const [offset, setOffset] = useState(0);
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [form, setForm] = useState<NotificationThresholds | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [markingAll, setMarkingAll] = useState(false);
   const [permission, setPermission] = useState(notificationPermission());
 
   const { data, loading, error, refetch } = useApi(
@@ -83,27 +89,53 @@ export default function NotificationsPage() {
   };
 
   const revokeDevice = async (device: PushDevice) => {
+    const ok = await confirm.confirm({
+      title: "Revoke this push device?",
+      description: `“${device.device_label || device.platform}” will stop receiving push notifications. You can re-enable it from this device later.`,
+      confirmLabel: "Revoke device",
+      tone: "danger",
+    });
+    if (!ok) return;
     setBusy(true);
     setActionError(null);
     try {
       await revokePushDevice(device.id);
-      setMessage(`Push subscription revoked for ${device.device_label || device.platform}.`);
+      const label = device.device_label || device.platform;
+      setMessage(`Push subscription revoked for ${label}.`);
+      toast.success("Push device revoked", label);
       refetchDevices();
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.detail : String(err));
+      const d = describeError(err, { area: "settings" });
+      setActionError(d.message);
+      toast.error(d.title, d.message);
     } finally {
       setBusy(false);
     }
   };
 
   const markRead = async (id: string) => {
-    await api.post(`/notifications/${id}/read`);
-    refetch();
+    try {
+      await api.post(`/notifications/${id}/read`);
+      refetch();
+    } catch (err) {
+      const d = describeError(err, { area: "general" });
+      toast.error("Could not mark as read", d.message);
+    }
   };
 
   const markAllRead = async () => {
-    await api.post("/notifications/read-all");
-    refetch();
+    if (markingAll) return;
+    setMarkingAll(true);
+    try {
+      await api.post("/notifications/read-all");
+      await refetch();
+      toast.success("All notifications marked as read.");
+    } catch (err) {
+      const d = describeError(err, { area: "general" });
+      toast.error(d.title, d.message);
+    } finally {
+      setMarkingAll(false);
+    }
   };
 
   const dispatchPending = async () => {
@@ -128,8 +160,8 @@ export default function NotificationsPage() {
             <Button variant="secondary" size="sm" onClick={refetch}>
               <RefreshCw className="h-3.5 w-3.5" /> Refresh
             </Button>
-            <Button variant="secondary" size="sm" onClick={markAllRead}>
-              <CheckCheck className="h-3.5 w-3.5" /> Mark all read
+            <Button variant="secondary" size="sm" onClick={() => void markAllRead()} disabled={markingAll}>
+              <CheckCheck className="h-3.5 w-3.5" /> {markingAll ? "Updating…" : "Mark all read"}
             </Button>
           </>
         }
@@ -235,7 +267,15 @@ export default function NotificationsPage() {
               <Button size="sm" variant="secondary" onClick={enablePush} disabled={busy || !pushSupported() || !fcmConfigured() || !pushConfig?.push_server_enabled}>
                 Enable push
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => registerServiceWorker()}>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={async () => {
+                  const reg = await registerServiceWorker();
+                  if (reg) toast.success("App worker registered", "Background notifications support is ready.");
+                  else toast.info("Service worker unavailable", "This browser or context does not support service workers.");
+                }}
+              >
                 Register app worker
               </Button>
             </div>

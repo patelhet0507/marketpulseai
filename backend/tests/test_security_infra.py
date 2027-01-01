@@ -173,8 +173,11 @@ def test_security_headers_cors_trusted_hosts_body_limit_and_error_leakage():
         failed = err_client.get("/api/boom")
         assert failed.status_code == 500
         assert "super-secret-internal-detail" not in failed.text
-        assert failed.json()["error"] == "internal_error"
-        assert failed.json()["correlation_id"]
+        body = failed.json()
+        assert body["error"]["code"] == "INTERNAL_ERROR"
+        assert body["success"] is False
+        assert body["correlation_id"]
+        assert body["error"]["request_id"] == body["correlation_id"]
 
     app2 = create_app()
     app2.add_middleware(SecurityMiddleware, settings=settings)
