@@ -55,22 +55,22 @@ export function QueryBuilder({
   onChange: (node: QueryNode) => void;
   config: ScalperConfig;
 }) {
-  const flagSet = new Set(config.flag_fields);
-  const fundamentalSet = new Set(config.fundamental_fields);
-  const technicalSet = new Set(config.technical_fields);
+  const flagSet = new Set(config.flag_fields ?? []);
+  const fundamentalSet = new Set(config.fundamental_fields ?? []);
+  const technicalSet = new Set(config.technical_fields ?? []);
 
   const fieldOptions = [
     {
       group: "Fundamentals (operator dataset)",
-      fields: config.fundamental_fields.filter((f) => config.fields[f]),
+      fields: (config.fundamental_fields ?? []).filter((f) => config.fields[f]),
     },
     {
       group: "Technical & price",
-      fields: config.technical_fields.filter((f) => config.fields[f]),
+      fields: (config.technical_fields ?? []).filter((f) => config.fields[f]),
     },
     {
       group: "Signals & flags",
-      fields: config.flag_fields.filter((f) => config.fields[f]),
+      fields: (config.flag_fields ?? []).filter((f) => config.fields[f]),
     },
   ];
 
@@ -85,7 +85,7 @@ export function QueryBuilder({
     patch({ ...value, conditions: (value.conditions ?? []).filter((_, i) => i !== index) });
   };
   const addCondition = () => {
-    const firstNumeric = config.technical_fields[0] ?? "rsi";
+    const firstNumeric = (config.technical_fields ?? [])[0] ?? "rsi";
     patch({ ...value, conditions: [...(value.conditions ?? []), newCondition([firstNumeric])] });
   };
   const updateGroup = (index: number, group: QueryNode) => {
@@ -97,7 +97,7 @@ export function QueryBuilder({
     patch({ ...value, groups: (value.groups ?? []).filter((_, i) => i !== index) });
   };
   const addGroup = () => {
-    const firstNumeric = config.technical_fields[0] ?? "rsi";
+    const firstNumeric = (config.technical_fields ?? [])[0] ?? "rsi";
     patch({
       ...value,
       groups: [

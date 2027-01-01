@@ -332,10 +332,10 @@ export default function ScalperPage() {
             <span className={cn("inline-flex items-center gap-1 rounded-md border px-2 py-1 font-semibold",
               config.angelone.configured ? "border-bull/30 bg-bull/10 text-bull" : "border-warn/30 bg-warn/10 text-warn")}>
               <ShieldCheck className="h-3 w-3" />
-              Angel One {config.angelone.configured ? (config.angelone.stream_enabled ? "REST + WS" : "REST") : "not configured"}
+              Angel One {config.angelone?.configured ? (config.angelone.stream_enabled ? "REST + WS" : "REST") : "not configured"}
             </span>
             <span className="rounded-md border border-line bg-panel2 px-2 py-1 text-muted">
-              Fundamentals: {config.fundamental_presets.length} presets · operator dataset
+              Fundamentals: {config.fundamental_presets?.length ?? 0} presets · operator dataset
             </span>
           </div>
         )}
@@ -388,7 +388,7 @@ export default function ScalperPage() {
                 <div className="space-y-2">
                   <p className="text-[10px] font-bold uppercase tracking-wider text-muted">Fundamental presets</p>
                   <div className="flex flex-wrap gap-1.5">
-                    {config.fundamental_presets.map((p) => (
+                    {config.fundamental_presets?.map((p) => (
                       <button
                         key={p.key}
                         type="button"
@@ -402,7 +402,7 @@ export default function ScalperPage() {
                   </div>
                   <p className="pt-1 text-[10px] font-bold uppercase tracking-wider text-muted">Strategies</p>
                   <div className="flex flex-wrap gap-1.5">
-                    {config.preset_strategies.map((p) => (
+                    {config.preset_strategies?.map((p) => (
                       <button
                         key={p.key}
                         type="button"
