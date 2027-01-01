@@ -58,19 +58,20 @@ export function QueryBuilder({
   const flagSet = new Set(config.flag_fields ?? []);
   const fundamentalSet = new Set(config.fundamental_fields ?? []);
   const technicalSet = new Set(config.technical_fields ?? []);
+  const labels = config.fields ?? {};
 
   const fieldOptions = [
     {
       group: "Fundamentals (operator dataset)",
-      fields: (config.fundamental_fields ?? []).filter((f) => config.fields[f]),
+      fields: (config.fundamental_fields ?? []).filter((f) => labels[f]),
     },
     {
       group: "Technical & price",
-      fields: (config.technical_fields ?? []).filter((f) => config.fields[f]),
+      fields: (config.technical_fields ?? []).filter((f) => labels[f]),
     },
     {
       group: "Signals & flags",
-      fields: (config.flag_fields ?? []).filter((f) => config.fields[f]),
+      fields: (config.flag_fields ?? []).filter((f) => labels[f]),
     },
   ];
 

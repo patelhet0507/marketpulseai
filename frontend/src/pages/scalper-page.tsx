@@ -671,7 +671,7 @@ function ScalperOverviewBar() {
             "rounded-md border px-1.5 py-0.5 text-[10px] font-bold",
             data.market_status.is_open ? "border-bull/40 bg-bull/10 text-bull" : "border-line bg-white/5 text-muted",
           )}>
-            {data.market_status.state.replaceAll("_", " ")}
+            {(data.market_status.state ?? "").replaceAll("_", " ")}
           </span>
         )}
         {b && (
