@@ -650,7 +650,7 @@ function OverviewStrip({
       </div>
     );
   }
-  const b = overview.breadth;
+  const b = overview.breadth ?? {};
   const stats = [
     { label: "Monitored sample", value: String(overview.sample_size), sub: `of ${overview.universe_size} available` },
     { label: "Bullish", value: String(b.bullish), sub: b.bullish_pct != null ? `${b.bullish_pct}% of ready` : "—", tone: "text-bull" },
@@ -676,8 +676,8 @@ function OverviewStrip({
           <DataStatusBadge status={overview.error ? "unavailable" : "live"} />
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <TopList title="Bullish leaders" cards={overview.top_bullish} icon={<ArrowUpRight className="h-3.5 w-3.5 text-bull" />} onPick={onPick} />
-          <TopList title="Bearish leaders" cards={overview.top_bearish} icon={<ArrowDownRight className="h-3.5 w-3.5 text-bear" />} onPick={onPick} />
+          <TopList title="Bullish leaders" cards={overview.top_bullish ?? []} icon={<ArrowUpRight className="h-3.5 w-3.5 text-bull" />} onPick={onPick} />
+          <TopList title="Bearish leaders" cards={overview.top_bearish ?? []} icon={<ArrowDownRight className="h-3.5 w-3.5 text-bear" />} onPick={onPick} />
         </div>
         <p className="mt-2 text-[10px] text-muted">{overview.note}</p>
       </div>
