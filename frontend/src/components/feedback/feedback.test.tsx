@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ToastProvider, useToast } from "@/components/feedback/toast";
 import { ConfirmProvider, useConfirm } from "@/components/feedback/modal";
-import { ErrorBoundary } from "@/components/feedback/error-boundary";
+import { ErrorBoundary, getErrorByReference } from "@/components/feedback/error-boundary";
 
 function ToastHarness() {
   const toast = useToast();
@@ -157,5 +157,44 @@ describe("ErrorBoundary", () => {
       </ErrorBoundary>,
     );
     expect(screen.getByText("healthy content")).toBeInTheDocument();
+  });
+
+  it("persists errors to localStorage with diagnostic reference", () => {
+    render(
+      <ErrorBoundary scope="test">
+        <Bomb shouldThrow={true} />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByText(/unexpected problem/i)).toBeInTheDocument();
+
+    const referenceEl = screen.getByText(/Reference:/);
+    const referenceText = referenceEl.textContent ?? "";
+    const reference = referenceText.replace("Reference: ", "").trim();
+    expect(reference).toMatch(/^UI-TEST-/);
+
+    const stored = getErrorByReference(reference);
+    expect(stored).not.toBeNull();
+    expect(stored?.reference).toBe(reference);
+    expect(stored?.scope).toBe("test");
+    expect(stored?.errorName).toBe("Error");
+    expect(stored?.message).not.toContain("SECRET_STACK_DETAIL");
+    expect(stored?.message).toContain("[REDACTED]");
+  });
+
+  it("sanitizes secrets from stored error messages", () => {
+    render(
+      <ErrorBoundary scope="secrets">
+        <Bomb shouldThrow={true} />
+      </ErrorBoundary>,
+    );
+
+    const stored = getErrorByReference(screen.getByText(/Reference:/).textContent.replace("Reference: ", "").trim());
+    expect(stored).not.toBeNull();
+    expect(stored?.message).not.toContain("SECRET_STACK_DETAIL");
+    expect(stored?.message).toContain("[REDACTED]");
+  });
+
+  it("returns null for unknown reference", () => {
+    expect(getErrorByReference("UI-TEST-NONEXISTENT")).toBeNull();
   });
 });

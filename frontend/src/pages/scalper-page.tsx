@@ -330,7 +330,7 @@ export default function ScalperPage() {
         {config && (
           <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
             <span className={cn("inline-flex items-center gap-1 rounded-md border px-2 py-1 font-semibold",
-              config.angelone.configured ? "border-bull/30 bg-bull/10 text-bull" : "border-warn/30 bg-warn/10 text-warn")}>
+              config.angelone?.configured ? "border-bull/30 bg-bull/10 text-bull" : "border-warn/30 bg-warn/10 text-warn")}>
               <ShieldCheck className="h-3 w-3" />
               Angel One {config.angelone?.configured ? (config.angelone.stream_enabled ? "REST + WS" : "REST") : "not configured"}
             </span>
