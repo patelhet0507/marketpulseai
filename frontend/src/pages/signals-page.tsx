@@ -161,7 +161,7 @@ export default function SignalsPage() {
       .list()
       .then(setWatchlists)
       .catch(() => undefined);
-  }, [toast]);
+  }, []);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -207,7 +207,7 @@ export default function SignalsPage() {
         if (requestId.current === id && !silent) setLoadingFeed(false);
       }
     },
-    [exchange, universe, watchlistId, labels, search, sort, limit, offset, selectedIds, moreFilters, toast],
+    [exchange, universe, watchlistId, labels, search, sort, limit, offset, selectedIds, moreFilters],
   );
 
   useEffect(() => {

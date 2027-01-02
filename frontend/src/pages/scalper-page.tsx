@@ -200,7 +200,7 @@ export default function ScalperPage() {
       toast.error(d.title, d.message);
     });
     scalperApi.watchlists().then(setWatchlists).catch(() => undefined);
-  }, [toast]);
+  }, []);
 
   const loadScreens = useCallback(async () => {
     setScreensLoading(true);

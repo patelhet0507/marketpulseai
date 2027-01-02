@@ -34,6 +34,7 @@ from app.core.rbac import (
     require_permission,
     route_required_permission,
 )
+from app.core.rate_limit import RateLimitService
 from app.core.tokens import (
     ACCESS_COOKIE,
     CSRF_COOKIE,
@@ -288,6 +289,29 @@ def require_api_key(
             actor="anonymous-dev",
             auth_method="dev_fallback",
         )
+
+    # Per-user rate limiting for authenticated requests. The middleware
+    # already applies an IP-based limit; here we enforce a separate,
+    # higher per-user limit so that users sharing an IP (NAT/proxy) are
+    # not penalized for each other's traffic.
+    if ctx.user_id:
+        rate_service = getattr(request.app.state, "rate_limit_service", None)
+        if rate_service is not None:
+            user_key = f"user:{ctx.user_id}"
+            user_limit = settings.rate_limit_per_minute
+            allowed, retry_after, remaining, reset = rate_service.allow(user_key, user_limit)
+            if not allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Rate limit exceeded for user",
+                    headers={
+                        "X-RateLimit-Limit": str(user_limit),
+                        "X-RateLimit-Remaining": str(remaining),
+                        "X-RateLimit-Reset": str(reset),
+                        "Retry-After": str(retry_after),
+                        "X-RateLimit-Backend": rate_service.backend,
+                    },
+                )
 
     request.state.principal = ctx
 

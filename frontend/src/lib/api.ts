@@ -66,6 +66,33 @@ export function setBearerTokenProvider(provider: (() => string | null) | null): 
 
 const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
+// In-flight request dedup: key = method + url + body. Prevents duplicate
+// concurrent requests for the same resource (e.g. multiple tabs/components
+// fetching the same feed at the same time).
+const inflightRequests = new Map<string, Promise<any>>();
+
+function inflightKey(method: string, path: string, init: RequestInit): string {
+  const body = init.body ? String(init.body) : "";
+  return `${method}:${path}:${body}`;
+}
+
+function removeInflight(key: string) {
+  inflightRequests.delete(key);
+}
+
+// Exponential backoff with jitter for retries. Base delay 1s, doubles each
+// attempt, capped at 30s. Jitter is ±25% to prevent thundering herds.
+function backoffDelay(attempt: number): number {
+  const base = 1000; // 1s
+  const delay = Math.min(base * Math.pow(2, attempt - 1), 30000);
+  const jitter = delay * 0.25 * (Math.random() * 2 - 1);
+  return Math.max(0, delay + jitter);
+}
+
+// Retryable HTTP status codes: 429 (rate limit), 502/503/504 (upstream errors).
+// We do NOT retry on 400/401/403/404/409/422 as those won't change on retry.
+const RETRYABLE_STATUS_CODES = new Set([429, 502, 503, 504]);
+
 async function request<T>(path: string, init: RequestInit = {}, retry = true, networkRetried = false): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
@@ -79,66 +106,112 @@ async function request<T>(path: string, init: RequestInit = {}, retry = true, ne
   }
   headers.set("Accept", "application/json");
 
-  let response: Response;
-  try {
-    response = await fetch(`${BASE_URL}${path}`, {
-      ...init,
-      headers,
-      credentials: "include",
-    });
-  } catch (error) {
-    // Free-tier backends sleep; a GET that fails on first contact usually
-    // succeeds moments later once the instance is awake. Retry once.
-    const method = (init.method ?? "GET").toUpperCase();
-    if (!networkRetried && (method === "GET" || method === "HEAD")) {
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      return request<T>(path, init, retry, true);
-    }
-    throw new ApiError(
-      0,
-      import.meta.env.PROD
-        ? "Cannot reach the MarketPulse API. The backend may be waking up or temporarily offline — wait a few seconds and try again."
-        : "Cannot reach the MarketPulse API. Check VITE_API_BASE_URL and that the backend is running.",
-      error,
-    );
+  const method = (init.method ?? "GET").toUpperCase();
+  const key = inflightKey(method, path, init);
+
+  // Deduplicate identical concurrent requests.
+  const inflight = inflightRequests.get(key);
+  if (inflight) {
+    return inflight as Promise<T>;
   }
 
-  if (response.status === 401 && retry && !path.startsWith("/auth/") && unauthorizedHandler) {
-    const refreshed = await unauthorizedHandler();
-    if (refreshed) return request<T>(path, init, false);
-  }
-
-  if (!response.ok) {
-    let detail = `Request failed (${response.status})`;
-    let context: unknown;
+  const requestPromise = (async (): Promise<T> => {
+    let response: Response;
     try {
-      const body = await response.json();
-      const errorObject =
-        body?.error && typeof body.error === "object" ? (body.error as Record<string, unknown>) : null;
-      if (typeof body?.detail === "string" && body.detail.trim()) {
-        detail = body.detail;
-      } else if (Array.isArray(body?.detail)) {
-        detail = body.detail
-          .map((d: { msg?: string; loc?: (string | number)[] }) => {
-            const field = Array.isArray(d?.loc) ? d.loc.filter((p) => p !== "body").slice(-1)[0] : undefined;
-            return field ? `${String(field)}: ${d.msg ?? "invalid"}` : (d?.msg ?? "invalid");
-          })
-          .join("; ");
-      } else if (errorObject && typeof errorObject.message === "string") {
-        detail = errorObject.message;
-      } else if (typeof body?.error === "string") {
-        detail = `${body.error}: ${body.detail ?? ""}`;
+      response = await fetch(`${BASE_URL}${path}`, {
+        ...init,
+        headers,
+        credentials: "include",
+      });
+    } catch (error) {
+      removeInflight(key);
+      // Free-tier backends sleep; a GET that fails on first contact usually
+      // succeeds moments later once the instance is awake. Retry once.
+      const method = (init.method ?? "GET").toUpperCase();
+      if (!networkRetried && (method === "GET" || method === "HEAD")) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        return request<T>(path, init, retry, true);
       }
-      // Prefer the standardized error object as context (carries request_id),
-      // while retaining the whole body for older endpoints.
-      context = errorObject ?? body?.context ?? body;
-    } catch {
-      /* non-JSON error body */
+      throw new ApiError(
+        0,
+        import.meta.env.PROD
+          ? "Cannot reach the MarketPulse API. The backend may be waking up or temporarily offline — wait a few seconds and try again."
+          : "Cannot reach the MarketPulse API. Check VITE_API_BASE_URL and that the backend is running.",
+        error,
+      );
     }
-    throw new ApiError(response.status, detail, context);
-  }
-  if (response.status === 204) return undefined as T;
-  return (await response.json()) as T;
+
+    // Handle 401: attempt token refresh once, then retry.
+    if (response.status === 401 && retry && !path.startsWith("/auth/") && unauthorizedHandler) {
+      const refreshed = await unauthorizedHandler();
+      if (refreshed) {
+        removeInflight(key);
+        return request<T>(path, init, false);
+      }
+      removeInflight(key);
+      throw new ApiError(401, "Authentication failed", { status: 401, path });
+    }
+
+    if (!response.ok) {
+      let detail = `Request failed (${response.status})`;
+      let context: unknown;
+      let retryAfter: number | null = null;
+      try {
+        const body = await response.json();
+        const errorObject =
+          body?.error && typeof body.error === "object" ? (body.error as Record<string, unknown>) : null;
+        if (typeof body?.detail === "string" && body.detail.trim()) {
+          detail = body.detail;
+        } else if (Array.isArray(body?.detail)) {
+          detail = body.detail
+            .map((d: { msg?: string; loc?: (string | number)[] }) => {
+              const field = Array.isArray(d?.loc) ? d.loc.filter((p) => p !== "body").slice(-1)[0] : undefined;
+              return field ? `${String(field)}: ${d.msg ?? "invalid"}` : (d?.msg ?? "invalid");
+            })
+            .join("; ");
+        } else if (errorObject && typeof errorObject.message === "string") {
+          detail = errorObject.message;
+        } else if (typeof body?.error === "string") {
+          detail = `${body.error}: ${body.detail ?? ""}`;
+        }
+        context = errorObject ?? body?.context ?? body;
+        // Read Retry-After header for 429 responses.
+        const retryAfterHeader = response.headers.get("Retry-After");
+        if (retryAfterHeader) {
+          retryAfter = parseInt(retryAfterHeader, 10);
+          if (isNaN(retryAfter)) retryAfter = null;
+        }
+      } catch {
+        /* non-JSON error body */
+      }
+
+      // On 429, retry after Retry-After header or backoff.
+      if (response.status === 429 && retry) {
+        removeInflight(key);
+        const delayMs = retryAfter ? retryAfter * 1000 : backoffDelay(1);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return request<T>(path, init, false, true);
+      }
+
+      // On other retryable server errors, use exponential backoff.
+      if (RETRYABLE_STATUS_CODES.has(response.status) && retry) {
+        removeInflight(key);
+        await new Promise((resolve) => setTimeout(resolve, backoffDelay(1)));
+        return request<T>(path, init, false, true);
+      }
+
+      removeInflight(key);
+      throw new ApiError(response.status, detail, context);
+    }
+
+    removeInflight(key);
+    if (response.status === 204) return undefined as T;
+    return (await response.json()) as T;
+  })();
+
+  inflightRequests.set(key, requestPromise);
+  requestPromise.finally(() => removeInflight(key));
+  return requestPromise as Promise<T>;
 }
 
 export const api = {
